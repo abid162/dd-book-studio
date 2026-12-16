@@ -1,7 +1,7 @@
--- DD Book Studio schema. Apply manually (company side). Not run automatically.
+-- DD Book Studio schema. Paste into the Supabase SQL editor of project gssqvpaechyhqojmvzob and Run. Safe to run twice.
 -- Storage buckets: book-layers (ro), pipeline-assets (ro except characters/<new-slug>/), pipeline-runs (rw, new), books (ro).
 
-create table characters (
+create table if not exists characters (
   id uuid primary key default gen_random_uuid(),
   slug text unique not null,            -- e.g. zainab-a-hijab
   display_name text not null,           -- as printed on cover, e.g. ZAINAB
@@ -12,7 +12,7 @@ create table characters (
   created_at timestamptz default now()
 );
 
-create table runs (
+create table if not exists runs (
   id uuid primary key default gen_random_uuid(),
   name text not null,                   -- e.g. "Zainab - hijab edition"
   book text not null default 'book-one',
@@ -24,7 +24,7 @@ create table runs (
   created_at timestamptz default now()
 );
 
-create table page_runs (
+create table if not exists page_runs (
   id uuid primary key default gen_random_uuid(),
   run_id uuid references runs(id) on delete cascade,
   page int not null,
@@ -37,7 +37,7 @@ create table page_runs (
   unique (run_id, page)
 );
 
-create table jobs (
+create table if not exists jobs (
   id uuid primary key default gen_random_uuid(),
   run_id uuid references runs(id) on delete cascade,
   page int,
@@ -50,7 +50,7 @@ create table jobs (
   created_at timestamptz default now()
 );
 
-create table agent_log (
+create table if not exists agent_log (
   id bigserial primary key,
   run_id uuid references runs(id) on delete cascade,
   page int,
@@ -59,3 +59,18 @@ create table agent_log (
   input_tokens int, output_tokens int, cache_read_tokens int, cost_usd numeric,
   created_at timestamptz default now()
 );
+
+-- Only the server (service key) and n8n (service key) touch these tables: RLS on, no public policies.
+alter table characters enable row level security;
+alter table runs enable row level security;
+alter table page_runs enable row level security;
+alter table jobs enable row level security;
+alter table agent_log enable row level security;
+
+create index if not exists jobs_status_idx on jobs (status, created_at);
+create index if not exists jobs_run_page_idx on jobs (run_id, page, created_at);
+create index if not exists agent_log_run_idx on agent_log (run_id, created_at);
+
+-- Private bucket for run outputs (the app only ever writes here).
+insert into storage.buckets (id, name, public) values ('pipeline-runs', 'pipeline-runs', false)
+on conflict (id) do nothing;
