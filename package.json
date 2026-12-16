@@ -20,7 +20,8 @@
     "build:selfhost": "npm run build && npm run build:server",
     "start": "node dist-server/server.mjs",
     "package:selfhost": "bash deploy/package.sh",
-    "selfhost:smoke": "tsx scripts/selfhost-smoke.ts"
+    "selfhost:smoke": "tsx scripts/selfhost-smoke.ts",
+    "test:openrouter": "tsx scripts/openrouter-wire-test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",

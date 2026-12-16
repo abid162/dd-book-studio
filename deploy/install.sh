@@ -55,15 +55,23 @@ if [ ! -f "$ENV_FILE" ]; then
   printf '%s\n' "$NEW_PW" > /root/dd-book-studio-password.txt; chmod 600 /root/dd-book-studio-password.txt
   ok "created (new login password saved in /root/dd-book-studio-password.txt)"
 else
-  ok "kept existing file"
+  # Add settings that newer packages introduced (empty or default values), never touching existing ones.
+  ADDED=""
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) continue ;; esac
+    k="${line%%=*}"
+    grep -qE "^$k=" "$ENV_FILE" || { printf '%s\n' "$line" | sed 's/__GENERATED__//' >> "$ENV_FILE"; ADDED="$ADDED $k"; }
+  done < "$HERE/env.template"
+  ok "kept existing file${ADDED:+ (added new settings:$ADDED)}"
 fi
 chown root:"$APP_USER" "$ENV_FILE"; chmod 640 "$ENV_FILE"
 
 MISSING=""
 if grep -q '^MOCK_MODE=false' "$ENV_FILE"; then
-  for k in ANTHROPIC_API_KEY N8N_WEBHOOK_SECRET SUPABASE_SERVICE_KEY N8N_BASE_URL SUPABASE_URL; do
+  for k in N8N_WEBHOOK_SECRET SUPABASE_SERVICE_KEY N8N_BASE_URL SUPABASE_URL; do
     grep -qE "^$k=.+" "$ENV_FILE" || MISSING="$MISSING $k"
   done
+  grep -qE "^(OPENROUTER_API_KEY|ANTHROPIC_API_KEY)=.+" "$ENV_FILE" || MISSING="$MISSING OPENROUTER_API_KEY(or_ANTHROPIC_API_KEY)"
 fi
 
 say "5/6 Service $APP on 127.0.0.1:$NEW_PORT"

@@ -34,7 +34,9 @@ npm run selfhost:smoke          # optional: HTTP smoke test of the bundled serve
    `pipeline-runs` bucket. It doesn't touch the old image lab's tables.
 2. **n8n**: Header Auth credential `X-DD-Secret` on the four `dd-*` webhooks (see `LIVE_SETUP.md` step 3).
    Put the same value in `N8N_WEBHOOK_SECRET`.
-3. **Anthropic API key** for `ANTHROPIC_API_KEY`.
+3. **Claude access**: an OpenRouter key in `OPENROUTER_API_KEY` (calls go to OpenRouter's Anthropic-compatible
+   API at `https://openrouter.ai/api`, model `anthropic/claude-opus-5.5`), or an Anthropic key in `ANTHROPIC_API_KEY`.
+   If both are set, OpenRouter is used. `npm run test:openrouter` checks the wiring against a fake server.
 
 ## Install, test, switch
 

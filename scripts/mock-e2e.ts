@@ -14,7 +14,7 @@ Object.assign(process.env, {
   MOCK_N8N_MIN_S: "0.2", MOCK_N8N_MAX_S: "0.8", MOCK_N8N_ERROR_RATE: process.env.MOCK_N8N_ERROR_RATE ?? "0.15",
   MOCK_CLAUDE_ACCEPT_RATE: process.env.MOCK_CLAUDE_ACCEPT_RATE ?? "0.75",
   MAX_PARALLEL_JOBS: "3", JOB_SPACING_SECONDS: "0.3",
-  APP_PASSWORD: "test-password", SESSION_SECRET: "x".repeat(40), ANTHROPIC_API_KEY: "",
+  APP_PASSWORD: "test-password", SESSION_SECRET: "x".repeat(40), ANTHROPIC_API_KEY: "", OPENROUTER_API_KEY: "",
 });
 
 const { seedMockStorage } = await import("../src/server/mocks/seed");

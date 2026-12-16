@@ -18,7 +18,7 @@ const root = mkdtempSync(join(tmpdir(), "dd-selfhost-"));
 const env = {
   ...process.env, MOCK_MODE: "true", MOCK_ROOT: root, PORT: String(PORT), DISPATCH_EVERY_SECONDS: "2",
   MOCK_N8N_MIN_S: "0.5", MOCK_N8N_MAX_S: "1.5", MOCK_N8N_ERROR_RATE: "0", MOCK_CLAUDE_ACCEPT_RATE: "1",
-  JOB_SPACING_SECONDS: "0.5", APP_PASSWORD: "smoke-password-123", SESSION_SECRET: "s".repeat(40), ANTHROPIC_API_KEY: "",
+  JOB_SPACING_SECONDS: "0.5", APP_PASSWORD: "smoke-password-123", SESSION_SECRET: "s".repeat(40), ANTHROPIC_API_KEY: "", OPENROUTER_API_KEY: "",
 };
 process.env.MOCK_ROOT = root;
 process.env.MOCK_MODE = "true";

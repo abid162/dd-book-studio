@@ -15,6 +15,9 @@ export function env() {
     APP_PASSWORD: e.APP_PASSWORD ?? "",
     SESSION_SECRET: e.SESSION_SECRET ?? "",
     ANTHROPIC_API_KEY: e.ANTHROPIC_API_KEY ?? "",
+    /** When set, Claude is called through OpenRouter's Anthropic-compatible API instead of api.anthropic.com. */
+    OPENROUTER_API_KEY: e.OPENROUTER_API_KEY ?? "",
+    OPENROUTER_BASE_URL: (e.OPENROUTER_BASE_URL || "https://openrouter.ai/api").replace(/\/+$/, ""),
     CLAUDE_MODEL: e.CLAUDE_MODEL || "claude-opus-5-5",
     N8N_BASE_URL: (e.N8N_BASE_URL ?? "").replace(/\/+$/, ""),
     N8N_WEBHOOK_SECRET: e.N8N_WEBHOOK_SECRET ?? "",
@@ -38,6 +41,20 @@ export function env() {
     MOCK_CLAUDE_ACCEPT_RATE: num(e.MOCK_CLAUDE_ACCEPT_RATE, 0.8),
     MOCK_ROOT: e.MOCK_ROOT || process.cwd(),
   };
+}
+
+/** Which Claude backend is configured: OpenRouter wins if both keys are set; none = mock. */
+export function claudeProvider(): "openrouter" | "anthropic" | "mock" {
+  const e = env();
+  if (e.OPENROUTER_API_KEY) return "openrouter";
+  if (e.ANTHROPIC_API_KEY) return "anthropic";
+  return "mock";
+}
+
+/** Our model names (claude-opus-5-5) -> OpenRouter slugs (anthropic/claude-opus-5.5). Slugs pass through. */
+export function openRouterModel(model: string): string {
+  if (model.includes("/")) return model;
+  return `anthropic/${model.replace(/-(\d+)-(\d+)$/, "-$1.$2")}`;
 }
 
 export const SlugSchema = z
