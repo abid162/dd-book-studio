@@ -2,45 +2,67 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, fmtUsd } from "../lib/api";
-import { Badge, ErrorBox, Modal } from "../components/ui";
+import { Badge, EmptyState, ErrorBox, Modal, PageHeader, Progress, Skeleton } from "../components/ui";
+import { BookOpen, ChevronRight, Eye, Plus } from "lucide-react";
 
 interface RunRow { id: string; name: string; status: string; character: string | null; claude_model: string; pages: number[]; approved: number; done: number; needs_human: number; total: number; cost_usd: number; created_at: string }
 
 export default function Runs() {
   const q = useQuery({ queryKey: ["runs"], queryFn: () => api<{ runs: RunRow[] }>("runs"), refetchInterval: 10_000 });
   const [open, setOpen] = useState(false);
+  const runs = q.data?.runs ?? [];
+  const review = runs.reduce((n, r) => n + r.needs_human, 0);
+  const active = runs.filter((r) => r.status === "running").length;
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Runs</h1>
-        <button className="btn-primary" onClick={() => setOpen(true)}>New run</button>
-      </div>
+    <div>
+      <PageHeader
+        title="Runs"
+        meta={q.data && runs.length > 0 && (
+          <span className="flex flex-wrap gap-x-5 gap-y-1">
+            <span><span className="num text-ink-50">{runs.length}</span> {runs.length === 1 ? "run" : "runs"}</span>
+            <span><span className="num text-ink-50">{active}</span> running</span>
+            <span className={review ? "text-warn" : ""}><span className="num">{review}</span> {review === 1 ? "page" : "pages"} waiting for review</span>
+          </span>
+        )}
+        actions={<button className="btn-primary" onClick={() => setOpen(true)}><Plus className="size-4" aria-hidden="true" />New run</button>}
+      />
       <ErrorBox error={q.error} />
-      <div className="card overflow-hidden">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-            <tr><th className="px-4 py-2">Name</th><th>Character</th><th>Status</th><th>Progress</th><th>Needs human</th><th>Model</th><th className="pr-4 text-right">Cost</th></tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {q.data?.runs.length === 0 && <tr><td colSpan={7} className="px-4 py-4 text-slate-500">No runs yet.</td></tr>}
-            {q.data?.runs.map((r) => (
-              <tr key={r.id} className="hover:bg-slate-50">
-                <td className="px-4 py-2"><Link className="font-medium text-blue-700 hover:underline" to={`/runs/${r.id}`}>{r.name}</Link></td>
-                <td>{r.character}</td>
-                <td><Badge value={r.status} /></td>
-                <td>
-                  <div className="flex items-center gap-2">
-                    <div className="h-2 w-32 overflow-hidden rounded bg-slate-200"><div className="h-full bg-green-500" style={{ width: `${(100 * r.approved) / Math.max(1, r.total)}%` }} /></div>
-                    <span className="text-xs text-slate-600">{r.approved}/{r.total} approved</span>
-                  </div>
-                </td>
-                <td>{r.needs_human ? <span className="text-amber-700">{r.needs_human}</span> : "-"}</td>
-                <td className="text-xs text-slate-500">{r.claude_model}</td>
-                <td className="pr-4 text-right tabular-nums">{fmtUsd(r.cost_usd)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="card overflow-x-auto">
+        {q.isLoading ? (
+          <div className="space-y-3 p-5">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
+        ) : runs.length === 0 ? (
+          <EmptyState icon={<BookOpen className="size-5" />} title="No runs yet"
+            action={<button className="btn-primary" onClick={() => setOpen(true)}><Plus className="size-4" aria-hidden="true" />New run</button>}>
+            A run takes one character and rebuilds the chosen pages of the book around them. Add the character first under Characters, then start a run here.
+          </EmptyState>
+        ) : (
+          <table className="w-full min-w-[860px] text-[14px]">
+            <thead className="table-head border-b border-ink-700">
+              <tr><th>Run</th><th>Status</th><th className="w-[220px]">Approved</th><th>Review</th><th>Model</th><th className="!text-right">Cost</th><th className="w-10" /></tr>
+            </thead>
+            <tbody className="divide-y divide-ink-700">
+              {runs.map((r) => (
+                <tr key={r.id} className="table-row group relative transition-colors duration-150 hover:bg-ink-850">
+                  <td>
+                    <Link className="font-semibold text-ink-50 after:absolute after:inset-0 group-hover:text-c2-400" to={`/runs/${r.id}`}>{r.name}</Link>
+                    <div className="text-[12px] text-ink-400">{r.character ?? "No character"}</div>
+                  </td>
+                  <td><Badge value={r.status} /></td>
+                  <td>
+                    <div className="flex items-center gap-3">
+                      <Progress value={r.approved} total={r.total} />
+                      <span className="num shrink-0 text-[12px] text-ink-300">{r.approved}/{r.total}</span>
+                    </div>
+                  </td>
+                  <td>{r.needs_human ? <span className="num inline-flex items-center gap-1.5 font-medium text-warn"><Eye className="size-3.5" aria-hidden="true" />{r.needs_human}</span> : <span className="text-ink-600">None</span>}</td>
+                  <td className="text-[12px] text-ink-300">{r.claude_model}</td>
+                  <td className="num text-right font-medium">{fmtUsd(r.cost_usd)}</td>
+                  <td className="text-ink-400 group-hover:text-c2-400"><ChevronRight className="size-4" aria-hidden="true" /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
       {open && <NewRun onClose={() => setOpen(false)} />}
     </div>
@@ -66,12 +88,12 @@ function NewRun({ onClose }: { onClose: () => void }) {
   const toggle = (p: number) => setPages((s) => (s.includes(p) ? s.filter((x) => x !== p) : [...s, p].sort((a, b) => a - b)));
   return (
     <Modal title="New run" onClose={onClose}>
-      <div className="space-y-4">
+      <div className="space-y-6">
         <div>
-          <label className="label">Name</label>
+          <label className="label">Run name</label>
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Zainab - hijab edition" />
         </div>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label className="label">Character</label>
             <select className="input" value={characterId} onChange={(e) => setCharacterId(e.target.value)}>
@@ -87,25 +109,32 @@ function NewRun({ onClose }: { onClose: () => void }) {
           </div>
         </div>
         <div>
-          <label className="label">Pages (cover = 1; {meta.data?.unchanged_pages.join(", ")} stay unchanged)</label>
+          <div className="mb-2 flex items-baseline justify-between gap-4">
+            <span className="label !mb-0">Pages <span className="num text-ink-400">({pages.length} selected)</span></span>
+            <span className="flex gap-3 text-[12px]">
+              <button className="link" onClick={() => setPages(all.filter((p) => meta.data!.configured.includes(p)))}>Select all</button>
+              <button className="link" onClick={() => setPages([])}>Clear</button>
+            </span>
+          </div>
           <div className="flex flex-wrap gap-1.5">
             {all.map((p) => {
               const configured = meta.data!.configured.includes(p);
               return (
                 <button key={p} disabled={!configured} title={configured ? "" : "not in config/pages.json"} onClick={() => toggle(p)}
-                  className={`h-8 w-10 rounded border text-sm ${pages.includes(p) ? "border-blue-600 bg-blue-600 text-white" : "border-slate-300 bg-white"} disabled:opacity-30`}>
+                  aria-pressed={pages.includes(p)}
+                  className={`num h-9 min-w-11 rounded-lg border px-2 text-[13px] font-medium transition-colors duration-150 ${pages.includes(p) ? "border-c2-500/70 bg-c2-500/15 text-c2-400" : "border-ink-600 bg-ink-800 text-ink-200 hover:border-ink-400"} disabled:cursor-not-allowed disabled:opacity-25`}>
                   {p === 1 ? "C" : p}
                 </button>
               );
             })}
           </div>
-          <div className="mt-1 flex gap-2 text-xs">
-            <button className="text-blue-700 hover:underline" onClick={() => setPages(all.filter((p) => meta.data!.configured.includes(p)))}>all</button>
-            <button className="text-blue-700 hover:underline" onClick={() => setPages([])}>none</button>
-          </div>
+          <p className="hint">C is the cover. Pages {meta.data?.unchanged_pages.join(", ")} stay as printed.</p>
         </div>
         <ErrorBox error={m.error} />
-        <button className="btn-primary" disabled={!name || !characterId || !pages.length || m.isPending} onClick={() => m.mutate()}>Create run</button>
+        <div className="flex justify-end gap-2 border-t border-ink-700 pt-5">
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn-primary" disabled={!name || !characterId || !pages.length || m.isPending} onClick={() => m.mutate()}>{m.isPending ? "Creating" : "Create run"}</button>
+        </div>
       </div>
     </Modal>
   );
