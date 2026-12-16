@@ -28,6 +28,8 @@ const { assembleServerSide } = await import("../src/server/pdf");
 const { PDFDocument, PDFName, PDFStream, PDFArray, PDFRef } = await import("pdf-lib");
 const { findPageImage } = await import("../src/lib/pdfAssemble");
 
+const claudeCalls: Array<{ tool: string; labels: string[]; text: string }> = [];
+(globalThis as any).__mockClaudeCalls = claudeCalls;
 const results: Array<[string, boolean, string?]> = [];
 const check = (name: string, ok: boolean, info?: string) => { results.push([name, ok, info]); console.log(`${ok ? "PASS" : "FAIL"}  ${name}${info ? `  (${info})` : ""}`); };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -156,6 +158,38 @@ check("assembled PDF: 20 pages, finals replaced, text layer untouched", out.getP
 const sum = logs.reduce((s, l) => s + Number(l.cost_usd ?? 0), 0);
 const listedRun = (await svc.listRuns()).find((r) => r.id === run.id)!;
 check("cost tracker sums agent_log costs per run", sum > 0 && Math.abs(listedRun.cost_usd - sum) < 1e-9 && Math.abs(Number((await db().getRun(run.id))!.cost_usd) - sum) < 1e-9, `$${sum.toFixed(4)}`);
+
+// ---- automation: Claude sees the original page, retries remember, nothing waits for a person
+const pageCalls = claudeCalls.filter((c) => c.tool !== "review_image" || c.labels.some((l) => /New composite|Generated replacement/.test(l)));
+const seesOriginal = pageCalls.filter((c) => !/Original cover/.test(c.labels.join())).every((c) => c.labels.some((l) => /original page|ORIGINAL/i.test(l)));
+check("Claude sees the original page in every page step (prompt, gen review, composite notes/review, QC, final)", seesOriginal,
+  [...new Set(pageCalls.map((c) => c.tool))].join(","));
+const codeJobs = jobs.filter((j) => j.kind === "code");
+check("dd-code instructions are plain ASCII", codeJobs.length > 0 && codeJobs.every((j) => /^[\x00-\x7F]*$/.test(String((j.payload as any).instructions))), `code jobs=${codeJobs.length}`);
+
+// stress run: Claude rejects most things; the page must still finish with no human action
+process.env.MOCK_CLAUDE_ACCEPT_RATE = "0.15";
+const stress = await svc.createRun({ name: "stress", character_id: character.id, pages: [5] });
+await svc.runAction(stress.id, "start");
+let stressHuman = 0;
+const deadline2 = Date.now() + 6 * 60_000;
+while (Date.now() < deadline2) {
+  await dispatch({ allowSleep: false });
+  const s = await db().listPageRuns(stress.id);
+  if (s.some((p) => p.step === "needs_human")) { stressHuman++; break; }
+  if (s.every((p) => p.step === "done")) break;
+  await sleep(100);
+}
+const sp = (await db().listPageRuns(stress.id))[0];
+const sLogs = await db().listLogs(stress.id, undefined, 10000);
+const restarts = sLogs.filter((l) => /Restarting page \(round/.test(l.message)).length;
+check("mostly-rejecting run still finishes on its own via page restarts", sp.step === "done" && stressHuman === 0 && restarts > 0, `step=${sp.step} restarts=${restarts}`);
+const sJobs = await db().listJobsByRun(stress.id);
+const lastMem = (sJobs.at(-1)!.payload as any)._meta?.mem;
+const memCarried = !!lastMem && lastMem.history.length > 0 && lastMem.cycle > 1;
+const historyInPrompt = claudeCalls.some((c) => c.text.includes("EARLIER ATTEMPTS ON THIS PAGE FAILED") && c.text.includes("Page 5"));
+check("retries carry the page's earlier failures and must-keep list", memCarried && historyInPrompt && (lastMem?.must_keep?.length ?? 0) > 0,
+  `cycle=${lastMem?.cycle} history=${lastMem?.history.length} must_keep=${lastMem?.must_keep?.length}`);
 
 const failed = results.filter((r) => !r[1]);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed. Mock data in ${root}`);

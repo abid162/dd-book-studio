@@ -41,6 +41,20 @@ export const FRONT_NOTE_SENTENCES: Record<PageConfig["front_note"], string> = {
   sapling_front: "The sapling, soil mound and water stream stay in front of the character.",
 };
 
+/** n8n's dd-code request (OpenAI) answers a generic 400 on non-ASCII text, so code instructions go out as plain ASCII. */
+const ASCII_MAP: Record<string, string> = {
+  "\u2013": "-", "\u2014": "-", "\u2012": "-", "\u2212": "-", "\u2010": "-", "\u2011": "-",
+  "\u2018": "'", "\u2019": "'", "\u201A": "'", "\u201C": '"', "\u201D": '"', "\u201E": '"',
+  "\u2026": "...", "\u00B0": " deg", "\u00D7": "x", "\u2192": "->", "\u2190": "<-", "\u2022": "-",
+  "\u00A0": " ", "\u2009": " ", "\u200B": "", "\u2248": "~", "\u00B1": "+/-", "\u2264": "<=", "\u2265": ">=",
+};
+export function toAscii(text: string) {
+  return text
+    .replace(/[^\x00-\x7F]/g, (ch) => ASCII_MAP[ch] ?? ch)
+    .normalize("NFKD")
+    .replace(/[^\x00-\x7F]/g, "");
+}
+
 export function withNotes(text: string, notes?: string | null) {
   const n = notes?.trim();
   return n ? `${text} Also: ${n}` : text;

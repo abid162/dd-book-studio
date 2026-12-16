@@ -24,11 +24,12 @@ import { SYSTEM_PROMPT } from "./prompts";
 
 // ---------------------------------------------------------------- tools
 export const TOOL_OUTPUTS = {
-  write_generate_prompt: z.object({ prompt: z.string().min(1) }),
+  write_generate_prompt: z.object({ prompt: z.string().min(1), must_keep: z.array(z.string()).default([]) }),
   review_image: z.object({
     verdict: z.enum(["accept", "reject"]),
     problems: z.array(z.string()),
     revised_prompt_or_fix: z.string().optional(),
+    send_back_to: z.enum(["generate", "composite"]).optional(),
   }),
   write_code_notes: z.object({ extra_notes: z.string() }),
   qc_to_fixes: z.object({ fixes: z.array(z.string()) }),
@@ -43,17 +44,21 @@ export type ToolOutput<T extends ToolName> = z.infer<(typeof TOOL_OUTPUTS)[T]>;
 
 const TOOL_DEFS: Record<ToolName, { description: string; input_schema: Record<string, unknown> }> = {
   write_generate_prompt: {
-    description: "Return the pose detail sentence that will be inserted into the image-generation prompt template (the {{pose_detail}} slot). State pose, gaze direction, hands, feet and crop explicitly.",
-    input_schema: { type: "object", additionalProperties: false, required: ["prompt"], properties: { prompt: { type: "string" } } },
+    description: "Return the pose detail sentence that will be inserted into the image-generation prompt template (the {{pose_detail}} slot). State pose, gaze direction, hands, feet and crop explicitly, and name every object the child holds or touches. Also return must_keep: a checklist of every element of the original page that belongs to the child's layer and must survive the swap (held objects such as a balloon and its string, props, other characters in the layer, their logos), each as a short phrase with its position.",
+    input_schema: {
+      type: "object", additionalProperties: false, required: ["prompt", "must_keep"],
+      properties: { prompt: { type: "string" }, must_keep: { type: "array", items: { type: "string" } } },
+    },
   },
   review_image: {
-    description: "Judge an image strictly against the quality bar. On reject, give the concrete problems and either a full revised prompt (for generations) or precise fix instructions (for composites).",
+    description: "Judge an image strictly against the quality bar and the original page. Any element on the must-keep checklist that is missing, cut off or changed is a reject. On reject, give the concrete problems and either a full revised prompt (for generations) or precise fix instructions (for composites). For composites, set send_back_to to 'generate' when the problem is in the generated layer itself (something missing or wrong in it) and cannot be fixed by compositing, otherwise 'composite'.",
     input_schema: {
       type: "object", additionalProperties: false, required: ["verdict", "problems"],
       properties: {
         verdict: { type: "string", enum: ["accept", "reject"] },
         problems: { type: "array", items: { type: "string" } },
         revised_prompt_or_fix: { type: "string" },
+        send_back_to: { type: "string", enum: ["generate", "composite"] },
       },
     },
   },
@@ -66,7 +71,7 @@ const TOOL_DEFS: Record<ToolName, { description: string; input_schema: Record<st
     input_schema: { type: "object", additionalProperties: false, required: ["fixes"], properties: { fixes: { type: "array", items: { type: "string" } } } },
   },
   review_final: {
-    description: "Review the final page: outfit correct, medals spelled exactly 'Moo'/'Baa', bear logos present, nothing moved, the character does not look pasted on. Say 'reads too small' in reason if the character reads too small.",
+    description: "Review the final page against the original page: every must-keep element present, outfit correct, medals spelled exactly 'Moo'/'Baa', bear logos present, nothing moved, the character does not look pasted on. Say 'reads too small' in reason if the character reads too small.",
     input_schema: {
       type: "object", additionalProperties: false, required: ["verdict", "reason"],
       properties: {

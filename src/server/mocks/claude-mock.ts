@@ -6,6 +6,10 @@ export function mockClaude(call: ClaudeCall<ToolName>): {
   output: unknown;
   usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number };
 } {
+  // test hook: lets the e2e script see which images each call got
+  (globalThis as { __mockClaudeCalls?: Array<{ tool: string; labels: string[]; text: string }> }).__mockClaudeCalls?.push({
+    tool: call.tool, labels: call.images.map((i) => i.label), text: call.text,
+  });
   const accept = Math.random() < env().MOCK_CLAUDE_ACCEPT_RATE;
   const usage = {
     input_tokens: 600 + call.images.length * 1500,
@@ -16,7 +20,13 @@ export function mockClaude(call: ClaudeCall<ToolName>): {
   switch (call.tool) {
     case "write_generate_prompt": {
       const pose = /Pose: (.*)/.exec(call.text)?.[1] ?? "standing, facing right";
-      return { output: { prompt: `${pose}; gaze direction as in image 1, arms and feet exactly as in image 1${notesMatch ? `; ${notesMatch[1]}` : ""}` }, usage };
+      return {
+        output: {
+          prompt: `${pose}; gaze direction as in image 1, arms and feet exactly as in image 1${notesMatch ? `; ${notesMatch[1]}` : ""}`,
+          must_keep: /balloon/i.test(call.text) ? ["(mock) red balloon on its string above the child's raised hand, fully inside the frame"] : [],
+        },
+        usage,
+      };
     }
     case "review_image":
       return accept
@@ -26,6 +36,7 @@ export function mockClaude(call: ClaudeCall<ToolName>): {
               verdict: "reject",
               problems: ["(mock) gaze is turned slightly too far to the right", "(mock) left hand is cropped"],
               revised_prompt_or_fix: "(mock) Turn the head about 10% to the left so the gaze meets the bear; keep both hands fully inside the frame.",
+              ...(/New composite/.test(call.images.map((i) => i.label).join(" ")) ? { send_back_to: Math.random() < 0.3 ? "generate" : "composite" } : {}),
             },
             usage,
           };

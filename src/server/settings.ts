@@ -16,6 +16,10 @@ export const SettingsSchema = z.object({
     comp_fixes: z.number().int().min(0).max(10),
     final_reruns: z.number().int().min(0).max(10),
     fallbacks: z.number().int().min(0).max(10),
+    /** Full restarts of a page (fresh generate prompt, carrying what failed before) before it settles for its best result. */
+    page_cycles: z.number().int().min(1).max(10).default(3),
+    /** Re-sends of a job that errored in n8n. */
+    job_retries: z.number().int().min(0).max(10).default(3),
   }),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
@@ -30,7 +34,7 @@ export function defaultSettings(): Settings {
     prices: { ...DEFAULT_PRICES },
     max_parallel_jobs: e.MAX_PARALLEL_JOBS,
     job_spacing_seconds: e.JOB_SPACING_SECONDS,
-    limits: { generate_tries: 3, comp_fixes: 2, final_reruns: 2, fallbacks: 2 },
+    limits: { generate_tries: 3, comp_fixes: 3, final_reruns: 2, fallbacks: 2, page_cycles: 3, job_retries: 3 },
   };
 }
 
