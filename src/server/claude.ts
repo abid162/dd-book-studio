@@ -6,10 +6,15 @@
  * answer through it. (Current models - claude-opus-5-5 / claude-sonnet-5-5 - reject forced
  * tool_choice {type:"tool"} with a 400, so we use tool_choice auto + strict schema + a
  * re-prompt if no tool call came back. Output is validated with zod either way.)
+ *
+ * Backend: api.anthropic.com (ANTHROPIC_API_KEY) or OpenRouter's Anthropic-compatible Messages API
+ * (OPENROUTER_API_KEY, base https://openrouter.ai/api, model anthropic/claude-opus-5.5). OpenRouter does
+ * its own provider failover, so the Anthropic-only server-side-fallback beta is not sent there, and the
+ * tool is not marked strict (zod validation + re-prompt still apply).
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { env } from "./env";
+import { claudeProvider, env, openRouterModel } from "./env";
 import { db } from "./db";
 import { storage } from "./storage";
 import { decodeImage, encodeJpeg, fitLongEdge } from "./image";
@@ -120,9 +125,15 @@ async function buildContent(call: ClaudeCall<ToolName>): Promise<Anthropic.Conte
 let client: Anthropic | null = null;
 
 async function callReal<T extends ToolName>(call: ClaudeCall<T>): Promise<ClaudeResult<T>> {
-  client ??= new Anthropic({ apiKey: env().ANTHROPIC_API_KEY });
+  const viaOpenRouter = claudeProvider() === "openrouter";
+  client ??= viaOpenRouter
+    ? new Anthropic({ apiKey: null, authToken: env().OPENROUTER_API_KEY, baseURL: env().OPENROUTER_BASE_URL, maxRetries: 3 })
+    : new Anthropic({ apiKey: env().ANTHROPIC_API_KEY });
   const settings = await getSettings();
-  const tool = { name: call.tool, description: TOOL_DEFS[call.tool].description, input_schema: TOOL_DEFS[call.tool].input_schema as Anthropic.Tool.InputSchema, strict: true };
+  const tool = {
+    name: call.tool, description: TOOL_DEFS[call.tool].description, input_schema: TOOL_DEFS[call.tool].input_schema as Anthropic.Tool.InputSchema,
+    ...(viaOpenRouter ? {} : { strict: true }),
+  };
   const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: (await buildContent(call)) as Anthropic.Beta.BetaContentBlockParam[] }];
   const price = settings.prices[call.model] ?? settings.prices["claude-opus-5-5"];
   let totalCost = 0;
@@ -130,10 +141,9 @@ async function callReal<T extends ToolName>(call: ClaudeCall<T>): Promise<Claude
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await client.beta.messages.create({
-      model: call.model,
+      model: viaOpenRouter ? openRouterModel(call.model) : call.model,
       max_tokens: 16000,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
+      ...(viaOpenRouter ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }),
       output_config: { effort: settings.effort },
       system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
       tools: [tool],
@@ -189,7 +199,7 @@ async function logClaude(call: ClaudeCall<ToolName>, message: string, u: { input
 import { mockClaude } from "./mocks/claude-mock";
 
 export async function callClaude<T extends ToolName>(call: ClaudeCall<T>): Promise<ClaudeResult<T>> {
-  if (!env().ANTHROPIC_API_KEY) {
+  if (claudeProvider() === "mock") {
     const { output, usage } = mockClaude(call);
     const parsed = TOOL_OUTPUTS[call.tool].parse(output) as ToolOutput<T>;
     const settings = await getSettings();

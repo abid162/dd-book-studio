@@ -7,6 +7,9 @@ each result, retries, and assembles the finished PDF. Built from `docs/DD_Book_D
 The app talks to exactly three outside services: **Anthropic API**, **n8n webhooks**, **Supabase**.
 Everything can run without them in **mock mode**.
 
+**Production runs self-hosted** on the Ubuntu server behind nginx (one Node process, see
+[`docs/SELF_HOSTING.md`](docs/SELF_HOSTING.md)). The Netlify setup below still works for local dev.
+
 ## Stack
 
 Vite + React + TypeScript + Tailwind, React Router, TanStack Query (polling) ·

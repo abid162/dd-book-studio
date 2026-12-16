@@ -1,0 +1,41 @@
+[Unit]
+Description=DD Book Studio dashboard (self-hosted, behind nginx :8090)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ddstudio
+Group=ddstudio
+WorkingDirectory=/opt/dd-book-studio/app
+EnvironmentFile=/etc/dd-book-studio.env
+Environment=NODE_ENV=production
+Environment=DIST_DIR=/opt/dd-book-studio/app/dist
+Environment=MOCK_ROOT=/opt/dd-book-studio/data
+ExecStart=/usr/bin/node /opt/dd-book-studio/app/server.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Keep it from crowding the other services on this box.
+MemoryMax=1G
+Nice=5
+
+# Hardening: it only needs to read its own files and reach the internet.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dd-book-studio/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dd-book-studio
+
+[Install]
+WantedBy=multi-user.target

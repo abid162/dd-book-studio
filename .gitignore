@@ -6,3 +6,5 @@ mock-storage
 mock-data
 src/server/generated
 *.zip
+dist-server
+release
