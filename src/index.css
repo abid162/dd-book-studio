@@ -1,10 +1,97 @@
 @import "tailwindcss";
+@import "@fontsource-variable/sora";
+
+/*
+ * DD Book Studio, Cleartwo theme.
+ * Brand source: cleartwo.co.uk (Sora, black ground, cyan #03A9F4 / #0390D7, deep indigo glow).
+ * Operate-mode surface: one family, restrained colour, cyan only for actions, selection and state.
+ */
+@theme {
+  --font-sans: "Sora Variable", "Sora", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+
+  /* neutrals, faintly blue so they sit with the brand cyan */
+  --color-ink-950: #05060a; /* page */
+  --color-ink-900: #0a0c12; /* sidebar, second neutral */
+  --color-ink-850: #0f121a; /* raised surface */
+  --color-ink-800: #151924; /* inputs, wells */
+  --color-ink-700: #1f2432; /* hairlines */
+  --color-ink-600: #2c3344; /* strong borders */
+  --color-ink-400: #6b7489; /* tertiary text */
+  --color-ink-300: #a1a4a5; /* brand body grey */
+  --color-ink-200: #c9cdd6; /* secondary text */
+  --color-ink-50: #f4f6fa;  /* primary text */
+
+  --color-c2-400: #36a9e1;
+  --color-c2-500: #03a9f4;
+  --color-c2-600: #0390d7;
+  --color-c2-indigo: #3442b8;
+
+  --color-ok: #3ecf8e;
+  --color-warn: #f5b83d;
+  --color-bad: #f2667a;
+  --color-run: #03a9f4;
+
+  --radius-leaf: 12px;
+}
+
+@layer base {
+  html { color-scheme: dark; }
+  body {
+    @apply bg-ink-950 font-sans text-[14px] leading-[1.5] text-ink-50 antialiased;
+    font-feature-settings: "tnum" 0;
+  }
+  ::selection { background: color-mix(in oklab, var(--color-c2-500) 45%, transparent); color: #fff; }
+  :focus-visible { outline: 2px solid var(--color-c2-500); outline-offset: 2px; border-radius: 6px; }
+  * { scrollbar-color: var(--color-ink-600) transparent; scrollbar-width: thin; }
+  input, textarea, select { caret-color: var(--color-c2-500); }
+  h1, h2, h3 { text-wrap: balance; letter-spacing: -0.02em; }
+  code { @apply font-mono text-[12px]; }
+}
 
 @layer components {
-  .btn { @apply inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50; }
-  .btn-primary { @apply inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50; }
-  .btn-xs { @apply rounded border border-slate-300 bg-white px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50; }
-  .card { @apply rounded-lg border border-slate-200 bg-white shadow-sm; }
-  .input { @apply w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500; }
-  .label { @apply mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500; }
+  /* Buttons. Primary carries the Cleartwo cyan with dark text (8:1 contrast). */
+  .btn, .btn-primary, .btn-ghost {
+    @apply inline-flex h-9 items-center justify-center gap-2 rounded-full px-4 text-[13px] font-semibold whitespace-nowrap transition-[background-color,border-color,color,transform] duration-150 ease-out active:translate-y-px disabled:pointer-events-none disabled:opacity-40;
+  }
+  .btn-primary { @apply bg-c2-500 text-ink-950 hover:bg-c2-400 disabled:bg-ink-700 disabled:text-ink-400 disabled:opacity-100; }
+  .btn { @apply border border-ink-600 bg-ink-850 text-ink-50 hover:border-ink-400 hover:bg-ink-800; }
+  .btn-ghost { @apply text-ink-200 hover:bg-ink-800 hover:text-ink-50; }
+  .btn-xs {
+    @apply inline-flex h-7 items-center gap-1.5 rounded-full border border-ink-600 px-3 text-[12px] font-medium text-ink-200 transition-colors duration-150 hover:border-ink-400 hover:text-ink-50 disabled:pointer-events-none disabled:opacity-40;
+  }
+  .btn-xs-primary {
+    @apply inline-flex h-7 items-center gap-1.5 rounded-full bg-c2-500 px-3 text-[12px] font-semibold text-ink-950 transition-colors duration-150 hover:bg-c2-400 disabled:pointer-events-none disabled:bg-ink-700 disabled:text-ink-400;
+  }
+  .menu-item { @apply flex h-9 w-full items-center px-3 text-left text-[13px] text-ink-200 transition-colors duration-100 hover:bg-ink-700 hover:text-ink-50 disabled:pointer-events-none disabled:opacity-40; }
+  .link { @apply font-medium text-c2-400 underline-offset-4 hover:underline; }
+
+  /* Surfaces: elevation is a border, never border + wide shadow. */
+  .card { @apply rounded-[var(--radius-leaf)] border border-ink-700 bg-ink-900; }
+  .well { @apply rounded-lg bg-ink-800; }
+
+  .input {
+    @apply h-10 w-full rounded-lg border border-ink-600 bg-ink-800 px-3 text-[14px] text-ink-50 transition-colors duration-150 placeholder:text-ink-400 hover:border-ink-400 focus:border-c2-500 focus:outline-none focus-visible:outline-none;
+  }
+  textarea.input { @apply h-auto py-2.5 leading-relaxed; }
+  select.input {
+    @apply appearance-none pr-9;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23a1a4a5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 24 24'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.75rem center;
+  }
+  .label { @apply mb-1.5 block text-[12px] font-medium text-ink-200; }
+  .hint { @apply mt-1.5 text-[12px] text-ink-400; }
+
+  .num { font-variant-numeric: tabular-nums; }
+
+  .table-head th { @apply h-10 px-4 text-left text-[12px] font-medium text-ink-400; }
+  .table-row td { @apply h-14 px-4; }
+
+  /* Brand atmosphere: only on the sign-in screen, echoing the cleartwo.co.uk hero (black into indigo). */
+  .brand-ground {
+    background:
+      radial-gradient(120% 70% at 50% 120%, color-mix(in oklab, var(--color-c2-indigo) 75%, transparent) 0%, transparent 70%),
+      var(--color-ink-950);
+  }
 }
