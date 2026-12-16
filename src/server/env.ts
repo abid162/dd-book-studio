@@ -1,0 +1,43 @@
+import { z } from "zod";
+
+const bool = (v: string | undefined, d: boolean) =>
+  v === undefined || v === "" ? d : ["1", "true", "yes", "on"].includes(v.toLowerCase());
+
+const num = (v: string | undefined, d: number) => {
+  const n = Number(v);
+  return v === undefined || v === "" || Number.isNaN(n) ? d : n;
+};
+
+/** Read env lazily so scripts/tests can set process.env before first use. */
+export function env() {
+  const e = process.env;
+  return {
+    APP_PASSWORD: e.APP_PASSWORD ?? "",
+    SESSION_SECRET: e.SESSION_SECRET ?? "",
+    ANTHROPIC_API_KEY: e.ANTHROPIC_API_KEY ?? "",
+    CLAUDE_MODEL: e.CLAUDE_MODEL || "claude-opus-5-5",
+    N8N_BASE_URL: (e.N8N_BASE_URL ?? "").replace(/\/+$/, ""),
+    N8N_WEBHOOK_SECRET: e.N8N_WEBHOOK_SECRET ?? "",
+    SUPABASE_URL: e.SUPABASE_URL ?? "",
+    SUPABASE_SERVICE_KEY: e.SUPABASE_SERVICE_KEY ?? "",
+    MOCK_MODE: bool(e.MOCK_MODE, true),
+    MAX_PARALLEL_JOBS: num(e.MAX_PARALLEL_JOBS, 3),
+    JOB_SPACING_SECONDS: num(e.JOB_SPACING_SECONDS, 20),
+    /** Site URL (set by Netlify). Used to invoke background functions. */
+    SITE_URL: e.URL || e.DEPLOY_URL || "",
+    /** Run advance() inline instead of via the background function (tests/scripts). */
+    ADVANCE_INLINE: bool(e.ADVANCE_INLINE, false),
+    /** Mock-only knobs (seconds), so the e2e script can run fast. */
+    MOCK_N8N_MIN_S: num(e.MOCK_N8N_MIN_S, 5),
+    MOCK_N8N_MAX_S: num(e.MOCK_N8N_MAX_S, 20),
+    MOCK_N8N_ERROR_RATE: num(e.MOCK_N8N_ERROR_RATE, 0.1),
+    MOCK_CLAUDE_ACCEPT_RATE: num(e.MOCK_CLAUDE_ACCEPT_RATE, 0.8),
+    MOCK_ROOT: e.MOCK_ROOT || process.cwd(),
+  };
+}
+
+export const SlugSchema = z
+  .string()
+  .min(2)
+  .max(60)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "lowercase letters, digits and dashes only");

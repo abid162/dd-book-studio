@@ -1,0 +1,8 @@
+node_modules
+dist
+.env
+.netlify
+mock-storage
+mock-data
+src/server/generated
+*.zip

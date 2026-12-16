@@ -1,0 +1,163 @@
+/**
+ * Full mock book end to end, headless (no netlify dev needed):
+ *   npm run mock:e2e
+ * Uses a temp MOCK_ROOT, fast mock timings, inline advance(). Exercises the §13 acceptance list.
+ */
+export {};
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "dd-e2e-"));
+Object.assign(process.env, {
+  MOCK_MODE: "true", ADVANCE_INLINE: "true", MOCK_ROOT: root,
+  MOCK_N8N_MIN_S: "0.2", MOCK_N8N_MAX_S: "0.8", MOCK_N8N_ERROR_RATE: process.env.MOCK_N8N_ERROR_RATE ?? "0.15",
+  MOCK_CLAUDE_ACCEPT_RATE: process.env.MOCK_CLAUDE_ACCEPT_RATE ?? "0.75",
+  MAX_PARALLEL_JOBS: "3", JOB_SPACING_SECONDS: "0.3",
+  APP_PASSWORD: "test-password", SESSION_SECRET: "x".repeat(40), ANTHROPIC_API_KEY: "",
+});
+
+const { seedMockStorage } = await import("../src/server/mocks/seed");
+const { storage } = await import("../src/server/storage");
+const { db } = await import("../src/server/db");
+const svc = await import("../src/server/services");
+const { dispatch } = await import("../src/server/dispatcher");
+const { encodePng, placeholder } = await import("../src/server/image");
+const { sessionCookie } = await import("../src/server/http");
+const { assembleServerSide } = await import("../src/server/pdf");
+const { PDFDocument, PDFName, PDFStream, PDFArray, PDFRef } = await import("pdf-lib");
+const { findPageImage } = await import("../src/lib/pdfAssemble");
+
+const results: Array<[string, boolean, string?]> = [];
+const check = (name: string, ok: boolean, info?: string) => { results.push([name, ok, info]); console.log(`${ok ? "PASS" : "FAIL"}  ${name}${info ? `  (${info})` : ""}`); };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const SPACING_MS = 300, MAX_PAR = 3;
+
+console.log("MOCK_ROOT", root);
+await seedMockStorage();
+
+// ---- 1. auth
+const runsFn = (await import("../netlify/functions/runs")).default;
+const loginFn = (await import("../netlify/functions/auth-login")).default;
+const r401 = await runsFn(new Request("http://x/.netlify/functions/runs"));
+const bad = await loginFn(new Request("http://x/", { method: "POST", body: JSON.stringify({ password: "nope" }) }));
+const good = await loginFn(new Request("http://x/", { method: "POST", body: JSON.stringify({ password: "test-password" }) }));
+const cookie = (good.headers.get("set-cookie") ?? "").split(";")[0];
+const r200 = await runsFn(new Request("http://x/.netlify/functions/runs", { headers: { cookie } }));
+let allFns = true;
+for (const f of ["characters", "runs", "page-action", "signed-url", "settings", "mock-tick"]) {
+  const fn = (await import(`../netlify/functions/${f}`)).default;
+  const r = await fn(new Request(`http://x/.netlify/functions/${f}?path=books/x.pdf`, { method: "GET" }));
+  if (r.status !== 401) allFns = false;
+}
+check("login + functions reject requests without the cookie", r401.status === 401 && bad.status === 401 && good.status === 200 && r200.status === 200 && allFns && !!(await sessionCookie()));
+
+// ---- 2. characters
+const up = await svc.characterUploadUrls("zainab-a-hijab");
+await storage().upload(up.full.path, encodePng(placeholder(512, 768, [190, 90, 120], ["ZAINAB", "FULL"])), "image/png");
+await storage().upload(up.outfit.path, encodePng(placeholder(512, 768, [190, 90, 120], ["ZAINAB", "OUTFIT"])), "image/png");
+const charInput = { display_name: "Zainab", slug: "zainab-a-hijab", pronoun: "she", description: "a 7-year-old girl with warm brown skin, a soft pink hijab, a yellow long-sleeved top, green trousers and white trainers", upload_full_path: up.full.path, upload_outfit_path: up.outfit.path };
+const character = await svc.createCharacter(charInput);
+let dup = false, forb = false;
+try { await svc.createCharacter(charInput); } catch { dup = true; }
+try { await svc.createCharacter({ ...charInput, slug: "girl" }); } catch { forb = true; }
+for (let i = 0; i < 30 && !(await storage().exists(character.ref_full_path)); i++) { await dispatch(); await sleep(200); }
+const listed = (await svc.listCharacters()).some((c) => c.slug === "zainab-a-hijab" && c.refs_status === "done");
+check("character created with 2 images, stored via dd-store; duplicate + forbidden slugs rejected", listed && dup && forb);
+
+// ---- 3. run pages [2,4,8,1]
+const run = await svc.createRun({ name: "Zainab - hijab edition", character_id: character.id, pages: [2, 4, 8, 1] });
+await svc.runAction(run.id, "start");
+
+let maxActive = 0, retriedWithNotes = false, humanActions = 0;
+const deadline = Date.now() + 6 * 60_000;
+while (Date.now() < deadline) {
+  await dispatch({ allowSleep: false });
+  maxActive = Math.max(maxActive, (await db().listJobsByStatus(["sent", "running"])).length);
+  const prs = await db().listPageRuns(run.id);
+  // exercise "Retry with notes" once, on the first page that reaches the composite review
+  const target = prs.find((p) => p.step === "review_comp");
+  if (!retriedWithNotes && target) {
+    const job = (await db().listJobsForPage(run.id, target.page)).at(-1)!;
+    if (job.status === "queued") {
+      await svc.pageAction({ run_id: run.id, page: target.page, action: "retry", notes: "keep the hijab edge soft against the sky" });
+      retriedWithNotes = true;
+    }
+  }
+  // humans unblock pages that hit a limit
+  for (const p of prs.filter((x) => x.step === "needs_human")) {
+    humanActions++;
+    await svc.pageAction({ run_id: run.id, page: p.page, action: p.current_final_path ? "mark-done" : "approve" }).catch(async () => {
+      await svc.pageAction({ run_id: run.id, page: p.page, action: "reset", notes: "start over" });
+    });
+  }
+  if (prs.every((p) => p.step === "done")) break;
+  await sleep(150);
+}
+const prs = await db().listPageRuns(run.id);
+check("run [2,4,8,1] reaches done on its own", prs.every((p) => p.step === "done") && (await db().getRun(run.id))!.status === "done",
+  prs.map((p) => `p${p.page}:${p.step}`).join(" ") + ` human-unblocks=${humanActions}`);
+
+const jobs = await db().listJobsByRun(run.id);
+const sentTimes = (await db().listJobsByStatus(["sent", "running", "done", "error"])).filter((j) => j.sent_at).map((j) => Date.parse(j.sent_at!)).sort((a, b) => a - b);
+const minGap = Math.min(...sentTimes.slice(1).map((t, i) => t - sentTimes[i]));
+check(`never more than MAX_PARALLEL_JOBS sent; >= JOB_SPACING between sends`, maxActive <= MAX_PAR && minGap >= SPACING_MS - 5, `maxActive=${maxActive} minGapMs=${minGap}`);
+
+const errored = jobs.filter((j) => j.status === "error" && !String(j.result?.error).startsWith("cancelled"));
+const retried = errored.filter((j) => jobs.some((k) => ((k.payload as any)._meta?.retry_of) === j.job_name));
+const v2 = retried.some((j) => /_v1$/.test(j.job_name)) ? jobs.some((k) => /_v2$/.test(k.job_name) && (k.payload as any)._meta?.retry_of) : true;
+check("errored jobs retry once with a new _v<n+1> name", errored.length === 0 || (retried.length > 0 && v2), `errored=${errored.length} retried=${retried.length}`);
+const codeRetry = jobs.find((k) => k.kind === "code" && (k.payload as any)._meta?.retry_of);
+if (codeRetry) check("dd-code retry drops the self-check paragraph", !String((codeRetry.payload as any).instructions).includes("check your own result"));
+
+// stuck job timeout
+const stuck = await db().insertJob({ run_id: null, page: null, kind: "generate", job_name: "stuck_test_v1", payload: {} });
+await db().updateJob(stuck.id, { status: "sent", sent_at: new Date(Date.now() - 6 * 60_000).toISOString() });
+await dispatch();
+check("stuck jobs time out", (await db().getJobByName("stuck_test_v1"))!.status === "error");
+
+const logs = await db().listLogs(run.id, undefined, 10000);
+const rejects = logs.filter((l) => l.role === "claude" && /"verdict":"reject"/.test(l.message));
+const regenAfterReject = jobs.some((j) => /_gen_v[2-9]$/.test(j.job_name) || /_cover_v[2-9]$/.test(j.job_name));
+check("rejected review causes regenerate with revised prompt", rejects.length === 0 || regenAfterReject, `rejects=${rejects.length}`);
+const notesInPrompt = logs.some((l) => l.role === "system" && /Queued .*_comp_v\d/.test(l.message) && l.message.includes("Also: keep the hijab edge soft"));
+check("human 'Retry with notes' puts the notes into the next prompt (agent log)", retriedWithNotes && notesInPrompt);
+
+const finals = jobs.filter((j) => /_final_v\d+$/.test(j.job_name));
+const cfg = (await import("../src/server/config")).bookConfig();
+const finalsOk = finals.length > 0 && finals.every((j) => {
+  const p = j.payload as any;
+  const order = [p.input_paths[0].includes("composite"), p.input_paths[1] === character.ref_full_path, p.input_paths[2] === character.ref_outfit_path, JSON.stringify(p.input_paths.slice(3)) === JSON.stringify(cfg.brand_refs)];
+  const hasFixes = ((p._meta?.qc_fixes?.length ?? 0) + (p._meta?.extra_fixes?.length ?? 0)) === 0 || p.prompt.includes("Also fix these QC findings:");
+  return p.input_paths.length === 9 && order.every(Boolean) && hasFixes && p.size === "2048x1024";
+});
+check("final prompts have the QC fixes clause + 9 inputs in order", finalsOk, `finals=${finals.length}`);
+
+// ---- PDF
+const src = await PDFDocument.load(await storage().download(cfg.source_pdf));
+const asm = await assembleServerSide(run.id);
+const out = await PDFDocument.load(await storage().download(asm.path));
+const approved = prs.filter((p) => p.final_approved).map((p) => p.page);
+let contentSame = true, imagesOk = true;
+for (let i = 1; i <= 20; i++) {
+  const a = src.getPage(i - 1).node.Contents(), b = out.getPage(i - 1).node.Contents();
+  const bytesOf = (c: any) => { const s = c instanceof PDFArray ? out.context.lookup(c.get(0)) : c; return s instanceof PDFStream ? (s as any).getContents?.() ?? (s as any).contents : null; };
+  const sa = bytesOf(a), sb = bytesOf(b);
+  if (!sa || !sb || Buffer.compare(Buffer.from(sa), Buffer.from(sb)) !== 0) contentSame = false;
+  const info = findPageImage(out, i)!;
+  const so = out.context.lookup(info.ref) as any;
+  const filter = so.dict.get(PDFName.of("Filter"));
+  const orig = findPageImage(src, i)!;
+  if (info.width !== orig.width || info.height !== orig.height || filter !== PDFName.of("DCTDecode") || so.dict.get(PDFName.of("DecodeParms"))) imagesOk = false;
+}
+check("assembled PDF: 20 pages, finals replaced, text layer untouched", out.getPageCount() === 20 && asm.replaced.sort().join() === approved.sort().join() && contentSame && imagesOk,
+  `replaced=${asm.replaced.join(",")} approved=${approved.join(",")}`);
+
+const sum = logs.reduce((s, l) => s + Number(l.cost_usd ?? 0), 0);
+const listedRun = (await svc.listRuns()).find((r) => r.id === run.id)!;
+check("cost tracker sums agent_log costs per run", sum > 0 && Math.abs(listedRun.cost_usd - sum) < 1e-9 && Math.abs(Number((await db().getRun(run.id))!.cost_usd) - sum) < 1e-9, `$${sum.toFixed(4)}`);
+
+const failed = results.filter((r) => !r[1]);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed. Mock data in ${root}`);
+process.exit(failed.length ? 1 : 0);
+void PDFRef;

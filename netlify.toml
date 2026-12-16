@@ -1,0 +1,24 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "20"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+  # mock storage is only used locally with `netlify dev`
+  included_files = ["config/**", "prompts/**"]
+
+[dev]
+  command = "npm run dev:vite"
+  targetPort = 5173
+  port = 8888
+  framework = "#custom"
+
+# SPA fallback (functions under /.netlify/functions/* are not affected)
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

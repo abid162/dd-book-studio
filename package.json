@@ -1,0 +1,46 @@
+{
+  "name": "dd-book-studio",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "embed": "node scripts/embed-prompts.mjs",
+    "mock:seed": "tsx scripts/mock-seed.ts",
+    "mock:e2e": "tsx scripts/mock-e2e.ts",
+    "dev": "npm run embed && npm run mock:seed -- --if-missing && netlify dev",
+    "dev:vite": "vite",
+    "build": "npm run embed && tsc -p tsconfig.json --noEmit && vite build",
+    "typecheck": "npm run embed && tsc -p tsconfig.json --noEmit",
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "dev:local": "npm run embed && npm run mock:seed -- --if-missing && LOCAL_FUNCTIONS=1 vite --port 8888"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.21.0",
+    "@netlify/functions": "^7.0.0",
+    "@supabase/supabase-js": "^2.120.1",
+    "@tanstack/react-query": "^5.108.7",
+    "jose": "^6.3.1",
+    "jpeg-js": "^0.4.4",
+    "pdf-lib": "^1.17.1",
+    "pngjs": "^7.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/pngjs": "^6.0.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  }
+}

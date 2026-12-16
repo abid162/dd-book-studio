@@ -1,0 +1,37 @@
+{
+  "book": "book-one",
+  "source_pdf": "books/book-one/source.pdf",
+  "brand_refs": ["pipeline-assets/brand/moo_1.png","pipeline-assets/brand/moo_2.png","pipeline-assets/brand/baa_1.png","pipeline-assets/brand/baa_2.png","pipeline-assets/brand/bear_hat.png","pipeline-assets/brand/bear_vest.png"],
+  "unchanged_pages": [13, 15, 20],
+  "pages": [
+    {
+      "page": 4,
+      "original": "book-layers/book-one/page-04/original.jpg",
+      "plate": "book-layers/book-one/page-04/01-clean-plate.png",
+      "child": "book-layers/book-one/page-04/02-child.png",
+      "gen_input": "book-layers/book-one/page-04/gen_input.png",
+      "map": { "size": "1536x1024", "x0": 0, "y0": 0, "w": 0, "h": 0, "s": 1.0, "ox": 0, "oy": 0, "page_w": 1452, "page_h": 728 },
+      "group": false,
+      "pose": "sitting on the bench, chin resting in both hands, looking worried to the left",
+      "scene": "The bear sits on a wooden bench reading a letter sadly, the child sits next to him with chin in hands looking worried, and Moo leans over them from behind.",
+      "orig_desc": "The boy sits on the bench next to the bear with his chin in his hands.",
+      "front_note": "default",
+      "cut_off_bottom": false
+    },
+    {
+      "page": 8,
+      "original": "book-layers/book-one/page-08/original.jpg",
+      "plate": "book-layers/book-one/page-08/01-clean-plate.png",
+      "child": "book-layers/book-one/page-08/02-child.png",
+      "gen_input": "book-layers/book-one/page-08/gen_input.png",
+      "map": { "size": "1024x1536", "x0": 0, "y0": 0, "w": 0, "h": 0, "s": 1.0, "ox": 0, "oy": 0, "page_w": 1452, "page_h": 728 },
+      "group": false,
+      "pose": "PLACEHOLDER: standing in the dug hole, holding a shovel, looking down",
+      "scene": "PLACEHOLDER: The child digs a hole for the well while Moo and Baa watch.",
+      "orig_desc": "PLACEHOLDER: The boy stands in the hole with a shovel.",
+      "front_note": "hole_walls_front",
+      "cut_off_bottom": false
+    }
+  ],
+  "cover": { "page": 1, "image": "pipeline-assets/covers/book-one-boy.png", "pose": "digging with a shovel" }
+}

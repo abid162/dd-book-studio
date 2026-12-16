@@ -1,0 +1,119 @@
+# DD Book Studio
+
+Temporary Netlify dashboard that replaces the boy in the Donate Directly picture book
+**"The Well ___ Built" (Book One)** with a new child character on every page, has Claude check
+each result, retries, and assembles the finished PDF. Built from `docs/DD_Book_Dashboard_Plan.md`.
+
+The app talks to exactly three outside services: **Anthropic API**, **n8n webhooks**, **Supabase**.
+Everything can run without them in **mock mode**.
+
+## Stack
+
+Vite + React + TypeScript + Tailwind, React Router, TanStack Query (polling) ·
+Netlify Functions (TypeScript): normal, **background** (`advance-background`, `assemble-background`)
+and **scheduled** (`dispatcher`, every minute) · `@anthropic-ai/sdk`, `@supabase/supabase-js`,
+`pdf-lib`, `zod`, `jose` · `pngjs` + `jpeg-js` for pure-JS image work (no native deps) · Node 20.
+
+## Quick start (mock mode)
+
+```bash
+npm install
+npm i -g netlify-cli            # once
+cp .env.example .env            # set APP_PASSWORD and SESSION_SECRET (32+ chars); keep MOCK_MODE=true
+npm run dev                     # embeds prompts, seeds mock-storage/ if missing, runs `netlify dev`
+```
+
+Open http://localhost:8888 and log in with `APP_PASSWORD`.
+
+### Run a full mock book end to end
+
+1. **Characters → New character**: display name `ZAINAB`, slug `zainab-a-hijab`, pronoun, a
+   description, and any two PNGs. Within a few seconds `refs` turns `done` (the mock `dd-store` job
+   copied them into `mock-storage/pipeline-assets/characters/zainab-a-hijab/`).
+2. **Runs → New run**: pick the character, keep all pages (cover + 16 child pages), Create, **Start**.
+3. Leave the run page open. `netlify dev` does not fire scheduled functions, so in mock mode the
+   page calls `/.netlify/functions/mock-tick` every 4 s (finishes due mock n8n jobs + runs the
+   dispatcher). Pages move pending → generate → composite → qc → final → done by themselves.
+   About 10% of mock jobs fail (retried once as `_v2`) and ~20% of mock reviews reject, so some
+   pages retry and a few may land in **needs human**: use Approve / Retry with notes / Run fallback /
+   Mark done / Reset on the card.
+4. **Assemble PDF** → contact sheet of all 20 pages → download
+   `The Well Zainab Built - <run name>.pdf`. The text layer of the source PDF is untouched.
+
+Headless version of the same (used as the acceptance test, no Netlify CLI needed):
+
+```bash
+npm run mock:e2e      # temp mock dir, fast timings, runs the §13 checklist, exits non-zero on failure
+```
+
+Mock knobs (env): `MOCK_N8N_MIN_S`/`MOCK_N8N_MAX_S` (5/20), `MOCK_N8N_ERROR_RATE` (0.1),
+`MOCK_CLAUDE_ACCEPT_RATE` (0.8), `MOCK_ROOT` (cwd). With `ANTHROPIC_API_KEY` set, mock mode still
+calls the real Claude API (on the placeholder images); leave it empty for the Claude mock.
+
+## Environment variables
+
+See `.env.example`. Server-only: nothing is exposed to the browser (the browser only calls
+`/.netlify/functions/*`). After `npm run build`, `npm run check:secrets` greps `dist/` for the
+values of the secret variables.
+
+## How it works
+
+- **State machine per page** (`src/server/state-machine.ts`): `pending → generate → review_gen →
+  composite → review_comp → qc → final → review_final → (fallback) → done | needs_human`.
+  Claude is called only at decision points, each as a short independent call with a cached system
+  prompt and cached reference images (`src/server/claude.ts`). Every call is logged to `agent_log`
+  with tokens and cost (prices in `src/lib/pricing.ts`, editable in Settings).
+- **Jobs** go into the `jobs` table as `queued`. The **dispatcher** (scheduled, every minute) sends
+  at most 3 per invocation, never more than `MAX_PARALLEL_JOBS` in flight and at least
+  `JOB_SPACING_SECONDS` apart, times out stuck jobs (15 min `dd-code`, 5 min others), and kicks
+  `advance-background` for pages whose newest job finished. n8n writes results straight into the
+  `jobs` row; the app never waits on an HTTP request for a job.
+- Job names: `<runShort>_p<NN>_<step>_v<n>` with step tags `gen`, `cover`, `comp`, `compfix`, `qc`,
+  `final`, `fallback`. Outputs: `pipeline-runs/runs/<run_id>/page-NN/<tag>_<n>…`.
+- **Prompts** live in `/prompts/*.md` (wording exactly as in the plan) and are embedded at build
+  time by `scripts/embed-prompts.mjs` into `src/server/generated/prompts.ts`.
+- **PDF assembly** (`src/lib/pdfAssemble.ts`, shared by browser and server): finds the page's
+  image XObject, resizes the final to its Width×Height, JPEG q0.93, replaces only that stream
+  (`/DCTDecode`, `/DeviceRGB`, 8 bpc, no `/DecodeParms`). Browser assembly is the default;
+  `assemble-background` does the same server-side.
+
+### Note on Claude tool use
+
+The plan asks for forced tool use (`tool_choice: {type: "tool"}`). The current models
+(`claude-opus-5-5`, `claude-sonnet-5-5`) reject forced `tool_choice` with a 400, so each call offers
+exactly **one** tool with `strict: true`, uses `tool_choice: auto` plus an explicit instruction, and
+re-prompts once if no valid tool call comes back. Outputs are validated with zod either way, so the
+results are always structured. Calls use adaptive thinking (the default), `output_config.effort`
+from Settings (default `medium`) and server-side refusal fallbacks (`fallbacks: "default"`).
+
+## Files
+
+```
+netlify/functions/   auth-login auth-check characters runs page-action advance-background
+                     dispatcher (scheduled) signed-url settings assemble-background
+                     mock-file mock-tick (MOCK_MODE only)
+src/server/          db.ts (Supabase | JSON) storage.ts (Supabase | mock-storage/) n8n.ts claude.ts
+                     prompts.ts pricing.ts settings.ts state-machine.ts dispatcher.ts services.ts mocks/
+src/                 React app: pages/ components/ lib/api.ts lib/pdfAssemble.ts
+prompts/             system generate composite final fallback cover
+config/pages.json    sample (pages 4 and 8); real file supplied by the company side
+supabase/schema.sql  apply manually; nothing runs migrations automatically
+```
+
+## Handover (company side, not built here)
+
+1. Add the 4 n8n webhooks (`dd-generate`, `dd-code`, `dd-qc`, `dd-store`) with the `X-DD-Secret`
+   check, Supabase-path inputs/outputs and the `jobs` table update (`status`, `result`,
+   ideally `finished_at`).
+2. Apply `supabase/schema.sql`, create the `pipeline-runs` bucket, copy layers and brand refs.
+3. Supply the real `config/pages.json` and env values.
+4. Set `MOCK_MODE=false` on Netlify and run one page end to end before a full book.
+
+## Known limits
+
+- The story text uses a `[Child]` placeholder and the embedded font is a subset, so the name can't be
+  typed into the text without the original Fagun Book font file. The text is left as is.
+- Settings are stored as `pipeline-runs/settings.json` (the schema has no settings table).
+- With `JOB_SPACING_SECONDS=20` the dispatcher can send at most 2 jobs per minute (a scheduled
+  function has ~30 s), so a full book takes a while; that is the intended rate limit.
+- Mock mode writes to the local disk, so it is meant for `netlify dev`, not a deployed site.
