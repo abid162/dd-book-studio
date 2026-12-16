@@ -15,7 +15,12 @@
     "build": "npm run embed && tsc -p tsconfig.json --noEmit && vite build",
     "typecheck": "npm run embed && tsc -p tsconfig.json --noEmit",
     "check:secrets": "node scripts/check-secrets.mjs",
-    "dev:local": "npm run embed && npm run mock:seed -- --if-missing && LOCAL_FUNCTIONS=1 vite --port 8888"
+    "dev:local": "npm run embed && npm run mock:seed -- --if-missing && LOCAL_FUNCTIONS=1 vite --port 8888",
+    "build:server": "npm run embed && node scripts/build-server.mjs",
+    "build:selfhost": "npm run build && npm run build:server",
+    "start": "node dist-server/server.mjs",
+    "package:selfhost": "bash deploy/package.sh",
+    "selfhost:smoke": "tsx scripts/selfhost-smoke.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",
@@ -38,6 +43,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "esbuild": "^0.28.2",
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",

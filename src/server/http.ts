@@ -14,7 +14,7 @@ function key() {
 
 export async function sessionCookie(): Promise<string> {
   const jwt = await new SignJWT({ sub: "dd-user" }).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime(`${WEEK}s`).sign(key());
-  const secure = env().SITE_URL.startsWith("https://") ? "; Secure" : "";
+  const secure = env().PUBLIC_URL.startsWith("https://") ? "; Secure" : "";
   return `${COOKIE}=${jwt}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${WEEK}${secure}`;
 }
 export const clearCookie = () => `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;

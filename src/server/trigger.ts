@@ -1,6 +1,7 @@
 /**
  * Runs advance() for a page. On Netlify this invokes the advance-background function
  * (up to 15 min) so Claude calls never hit the 30 s limit of normal/scheduled functions.
+ * Self-hosted, the Node server answers the same path and runs it in the background.
  * Locally (no site URL, or ADVANCE_INLINE=true) it runs inline.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -19,13 +20,13 @@ export function verifyInternalSig(body: string, sig: string | null) {
 
 export async function triggerAdvance(runId: string, page: number): Promise<void> {
   const e = env();
-  if (e.ADVANCE_INLINE || !e.SITE_URL) {
+  if (e.ADVANCE_INLINE || !e.INTERNAL_URL) {
     try { await advance(runId, page); } catch (err) { console.error("advance failed", runId, page, err); }
     return;
   }
   const body = JSON.stringify({ run_id: runId, page });
   try {
-    const res = await fetch(`${e.SITE_URL}/.netlify/functions/advance-background`, {
+    const res = await fetch(`${e.INTERNAL_URL}/.netlify/functions/advance-background`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-dd-internal": internalSig(body) },
       body,

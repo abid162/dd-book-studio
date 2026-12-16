@@ -25,6 +25,10 @@ export function env() {
     JOB_SPACING_SECONDS: num(e.JOB_SPACING_SECONDS, 20),
     /** Site URL (set by Netlify). Used to invoke background functions. */
     SITE_URL: e.URL || e.DEPLOY_URL || "",
+    /** Address the app uses to call its own background handlers (self-hosted: http://127.0.0.1:<port>). */
+    INTERNAL_URL: (e.INTERNAL_URL || e.URL || e.DEPLOY_URL || "").replace(/\/+$/, ""),
+    /** Address users open. Decides whether the session cookie gets the Secure flag. */
+    PUBLIC_URL: (e.PUBLIC_URL || e.URL || e.DEPLOY_URL || "").replace(/\/+$/, ""),
     /** Run advance() inline instead of via the background function (tests/scripts). */
     ADVANCE_INLINE: bool(e.ADVANCE_INLINE, false),
     /** Mock-only knobs (seconds), so the e2e script can run fast. */

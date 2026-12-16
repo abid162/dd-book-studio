@@ -1,7 +1,9 @@
 -- DD Book Studio schema. Paste into the Supabase SQL editor of project gssqvpaechyhqojmvzob and Run. Safe to run twice.
 -- Storage buckets: book-layers (ro), pipeline-assets (ro except characters/<new-slug>/), pipeline-runs (rw, new), books (ro).
 
-create table if not exists characters (
+-- NOTE: this Supabase project already has a `characters` table owned by the old image lab
+-- (storybooks-sync). Ours is studio_characters so the two never touch each other.
+create table if not exists studio_characters (
   id uuid primary key default gen_random_uuid(),
   slug text unique not null,            -- e.g. zainab-a-hijab
   display_name text not null,           -- as printed on cover, e.g. ZAINAB
@@ -16,7 +18,7 @@ create table if not exists runs (
   id uuid primary key default gen_random_uuid(),
   name text not null,                   -- e.g. "Zainab - hijab edition"
   book text not null default 'book-one',
-  character_id uuid references characters(id),
+  character_id uuid references studio_characters(id),
   status text not null default 'draft', -- draft | running | paused | done | failed
   claude_model text not null,
   pages int[] not null,                 -- which pages to process
@@ -61,7 +63,7 @@ create table if not exists agent_log (
 );
 
 -- Only the server (service key) and n8n (service key) touch these tables: RLS on, no public policies.
-alter table characters enable row level security;
+alter table studio_characters enable row level security;
 alter table runs enable row level security;
 alter table page_runs enable row level security;
 alter table jobs enable row level security;

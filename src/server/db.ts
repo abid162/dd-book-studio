@@ -9,6 +9,9 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { env } from "./env";
 import type { AgentLog, Character, Job, JobStatus, PageRun, Run } from "./types";
 
+/** The Supabase project also holds the old image lab's own `characters` table, so ours is prefixed. */
+export const CHARACTERS_TABLE = "studio_characters";
+
 export type NewCharacter = Omit<Character, "id" | "created_at">;
 export type NewRun = Omit<Run, "id" | "created_at" | "cost_usd" | "status"> & { status?: Run["status"] };
 export type NewJob = Pick<Job, "run_id" | "page" | "kind" | "job_name" | "payload">;
@@ -223,10 +226,10 @@ const num = <T extends { cost_usd?: unknown }>(r: T): T => ({ ...r, cost_usd: Nu
 export class SupabaseDb implements Db {
   constructor(private sb: SupabaseClient) {}
 
-  async listCharacters() { return must(await this.sb.from("characters").select("*").order("created_at")) as Character[]; }
-  async getCharacter(id: string) { return must(await this.sb.from("characters").select("*").eq("id", id).maybeSingle()) as Character | null; }
-  async getCharacterBySlug(slug: string) { return must(await this.sb.from("characters").select("*").eq("slug", slug).maybeSingle()) as Character | null; }
-  async insertCharacter(c: NewCharacter) { return must(await this.sb.from("characters").insert(c).select().single()) as Character; }
+  async listCharacters() { return must(await this.sb.from(CHARACTERS_TABLE).select("*").order("created_at")) as Character[]; }
+  async getCharacter(id: string) { return must(await this.sb.from(CHARACTERS_TABLE).select("*").eq("id", id).maybeSingle()) as Character | null; }
+  async getCharacterBySlug(slug: string) { return must(await this.sb.from(CHARACTERS_TABLE).select("*").eq("slug", slug).maybeSingle()) as Character | null; }
+  async insertCharacter(c: NewCharacter) { return must(await this.sb.from(CHARACTERS_TABLE).insert(c).select().single()) as Character; }
 
   async listRuns() { return (must(await this.sb.from("runs").select("*").order("created_at", { ascending: false })) as Run[]).map(num); }
   async getRun(id: string) { const r = must(await this.sb.from("runs").select("*").eq("id", id).maybeSingle()) as Run | null; return r ? num(r) : null; }
