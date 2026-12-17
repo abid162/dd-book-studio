@@ -26,14 +26,15 @@ import { env } from "./env";
 import { storage } from "./storage";
 import { callClaude, type ToolOutput } from "./claude";
 import { getSettings, type BuildSettings, type Settings, type TemplateKind } from "./settings";
-import { decodeImage, encodePng, sizeOf } from "./image";
-import { describeHeadSwap, headSwapLock, hex, measureColor, parseHex, type HeadSwapStats, type HeadZone } from "./headswap";
+import { decodeImage, encodePng, resize, sizeOf, type RGBA } from "./image";
+import { blur01 } from "./lock";
+import { describeHeadSwap, ellipseMask, headSwapLock, hex, measureColor, parseHex, type HeadSwapStats, type HeadZone } from "./headswap";
 import { bookConfig, pageConfig } from "./config";
 import { fill, generatePrompt } from "./prompts";
 import { PROMPTS } from "./generated/prompts";
 import type { Character, Job } from "./types";
 
-export const BUILD_STEPS = ["tpl_full", "review_tpl_full", "tpl_outfit", "review_tpl_outfit", "analyze", "template", "portrait", "review_portrait", "body", "review_body", "probe", "review_probe", "confirm", "store", "review_store", "done", "failed"] as const;
+export const BUILD_STEPS = ["tpl_full", "analyze", "template", "portrait", "review_portrait", "body", "review_body", "probe", "review_probe", "confirm", "store", "review_store", "done", "failed"] as const;
 export type BuildStep = (typeof BUILD_STEPS)[number];
 export type BuildStatus = "running" | "awaiting_review" | "done" | "failed";
 
@@ -218,9 +219,6 @@ async function step(b: Build, s: Settings): Promise<boolean> {
   const cfg = s.build;
   switch (b.step) {
     case "tpl_full": return enqueueTemplateFull(b, s);
-    case "review_tpl_full": return reviewTemplateFull(b, s);
-    case "tpl_outfit": return enqueueTemplateOutfit(b);
-    case "review_tpl_outfit": return reviewTemplateOutfit(b, s);
     case "analyze": return analyze(b, s);
     case "template": return loadTemplate(b, s);
     case "portrait": return enqueuePortraits(b, cfg);
@@ -577,7 +575,6 @@ export async function reviewAction(id: string, action: "confirm" | "retry", note
     b.review_retries++;
     b.review_note = (noteText ?? "").trim().slice(0, 300) || null;
     b.round = 1; b.probe_rounds = 0; b.fix = "";
-    if (b.source === "template") { b.body_tries = 0; b.history = []; }
     note(b, `The studio asked for another try (${b.review_retries}/${s.build.review_retries})${b.review_note ? `: ${b.review_note}` : ""}.`);
     b.step = b.source === "template" ? "tpl_full" : "portrait";
   }
@@ -596,7 +593,7 @@ export async function restartBuild(id: string): Promise<Build> {
   b.status = "running";
   b.error = null;
   b.finished_at = null;
-  if (b.step === "failed" && b.source === "template") b.step = b.ref_full ? "tpl_outfit" : "tpl_full";
+  if (b.step === "failed" && b.source === "template") b.step = "tpl_full";
   else if (b.step === "failed") b.step = b.ref_full ? "probe" : b.portrait ? "body" : b.template ? "portrait" : b.analysis?.usable ? "template" : "analyze";
   b.round = Math.min(b.round, 1); b.body_tries = 0; b.probe_rounds = 0;
   note(b, `Restarted at ${b.step}.`);
@@ -610,72 +607,67 @@ export async function restartBuild(id: string): Promise<Build> {
 export const TEMPLATE_SOURCE_PAGE = 6;
 export const BOOK_BOY_DESCRIPTION = "the original boy of the book: a 7 year old boy with curly brown hair, a denim jacket, cargo trousers and blue shoes";
 
-async function templateFullBody(b: Build, s: Settings) {
-  const pose = await db().getCharacterBySlug(s.build.templates.girl);
-  const pc = pageConfig(TEMPLATE_SOURCE_PAGE);
-  let prompt: string = PROMPTS.template_full;
-  if (b.fix) prompt = `${prompt} Also: ${b.fix}`;
-  if (b.review_note) prompt = `${prompt} The art director says: ${b.review_note}`;
-  return { size: "1024x1536", input_paths: [pc.gen_input, ...(pose ? [pose.ref_full_path] : [])], prompt };
-}
-
+/**
+ * The boy template is the book's own art, not a redraw: the page 6 layer (the Canva cut-out of the boy,
+ * standing full length) is cropped onto a white 2:3 canvas as the full-body reference, and the outfit
+ * reference is the same image with the head painted out in code. No image model is involved, so every
+ * pixel of the outfit is the book's.
+ */
 async function enqueueTemplateFull(b: Build, s: Settings): Promise<boolean> {
   if (!bookConfig().pages.some((p) => p.page === TEMPLATE_SOURCE_PAGE)) return fail(b, `Page ${TEMPLATE_SOURCE_PAGE} is not in config/pages.json.`, "setup");
   b.description = BOOK_BOY_DESCRIPTION;
-  b.bodies = [];
-  const body = await templateFullBody(b, s);
-  for (let k = 1; k <= s.build.candidates; k++) b.bodies.push(await enqueueGen(b, `tplfull_r${b.round}`, body));
-  b.body_tries++;
-  b.step = "review_tpl_full";
-  return false;
-}
-
-async function reviewTemplateFull(b: Build, s: Settings): Promise<boolean> {
-  const body = await templateFullBody(b, s);
-  if ((await settle(b, b.bodies, s, () => enqueueGen(b, `tplfull_r${b.round}`, body))) === "waiting") return false;
-  const ok = b.bodies.filter((c) => c.path);
-  if (!ok.length) return fail(b, "Every template job failed in n8n; this is a service problem.", "service");
-  const pose = await db().getCharacterBySlug(s.build.templates.girl);
-  const j = await judge(b, s, ok.map((c) => c.path!), [
-    { label: `The boy as he appears in the book (page ${TEMPLATE_SOURCE_PAGE} layer):`, path: pageConfig(TEMPLATE_SOURCE_PAGE).gen_input },
-    ...(pose ? [{ label: "The girl template (pose, framing and size reference):", path: pose.ref_full_path }] : []),
-  ], "These are full-body template references of the book's own boy. Likeness = the same boy as in the book (face, hair, skin, every part of the outfit and its colours). Style = the same render. Quality also covers: standing upright facing the camera, whole body visible, framing and size like the girl template, plain white background.");
-  ok.forEach((c, i) => { const r = j.candidates[i]; if (r) { c.scores = r.scores; c.problems = r.problems; } });
-  const best = ok[j.bestIndex] ?? ok[0];
-  const pass = passes(best.scores, s.build.min_score);
-  if (!pass && b.body_tries < s.build.rounds) {
-    b.fix = j.fix;
-    b.round++;
-    note(b, `Template below the bar (best ${fmtScores(best.scores)}). Try ${b.body_tries + 1}: ${j.fix}`);
-    b.step = "tpl_full";
-    return true;
-  }
-  if (!pass) b.flags.push(`Template below the bar after ${b.body_tries} tries (${fmtScores(best.scores)}); used the best one.`);
+  const layer = decodeImage(await storage().download(pageConfig(TEMPLATE_SOURCE_PAGE).gen_input));
+  const full = cropFigure(layer, 1024, 1536);
   b.ref_full = `${ROOT}/${b.id}/ref_full.png`;
-  await storage().upload(b.ref_full, await storage().download(best.path!), "image/png");
-  b.body_scores = best.scores ?? null;
+  await storage().upload(b.ref_full, encodePng(full), "image/png");
   b.portrait = b.ref_full;
-  b.fix = "";
-  note(b, `Template full body chosen (${fmtScores(best.scores)}).`);
-  b.step = "tpl_outfit";
-  return true;
-}
 
-async function enqueueTemplateOutfit(b: Build): Promise<boolean> {
-  b.portraits = [await enqueueGen(b, "tploutfit", { size: "1024x1536", input_paths: [b.ref_full!], prompt: PROMPTS.template_outfit })];
-  b.step = "review_tpl_outfit";
-  return false;
-}
-
-async function reviewTemplateOutfit(b: Build, s: Settings): Promise<boolean> {
-  if ((await settle(b, b.portraits, s, () => enqueueGen(b, "tploutfit", { size: "1024x1536", input_paths: [b.ref_full!], prompt: PROMPTS.template_outfit }))) === "waiting") return false;
-  const c = b.portraits.find((x) => x.path);
-  if (!c) return fail(b, "The outfit job failed in n8n; this is a service problem.", "service");
+  const r = await callClaude({
+    tool: "locate_head", runId: null, page: null, model: s.claude_model, refs: [],
+    images: [{ label: "Template character (the book's boy), full body:", path: b.ref_full }],
+    text: "Return the ellipse over the whole head, all the hair and the neck down to the collar.",
+  });
+  b.cost_usd += r.costUsd;
+  const outfit = { width: full.width, height: full.height, data: new Uint8Array(full.data) };
+  const zone = ellipseMask(full.width, full.height, r.output.zone);
+  const soft = blur01(zone, full.width, full.height, 4);
+  for (let i = 0, p = 0; i < soft.length; i++, p += 4) {
+    const w = soft[i];
+    if (w <= 0) continue;
+    for (let k = 0; k < 3; k++) outfit.data[p + k] = Math.round(outfit.data[p + k] * (1 - w) + 255 * w);
+  }
   b.ref_outfit = `${ROOT}/${b.id}/ref_outfit.png`;
-  await storage().upload(b.ref_outfit, await storage().download(c.path!), "image/png");
-  note(b, "Outfit reference made. Waiting for the studio to approve the template.");
+  await storage().upload(b.ref_outfit, encodePng(outfit), "image/png");
+  note(b, `Template made from the book's own boy (page ${TEMPLATE_SOURCE_PAGE} layer), cropped onto white; outfit reference = the same image with the head painted out. No image model used. Waiting for the studio to approve it.`);
   b.step = "confirm";
   return true;
+}
+
+/** Crop the non-white figure of a layer and centre it, with a margin, on a white W x H canvas. */
+export function cropFigure(img: RGBA, W: number, H: number): RGBA {
+  let x0 = img.width, y0 = img.height, x1 = -1, y1 = -1;
+  for (let y = 0; y < img.height; y++)
+    for (let x = 0; x < img.width; x++) {
+      const p = (y * img.width + x) * 4, d = img.data;
+      if (d[p + 3] > 16 && (d[p] < 245 || d[p + 1] < 245 || d[p + 2] < 245)) {
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+    }
+  const out = { width: W, height: H, data: new Uint8Array(W * H * 4).fill(255) };
+  if (x1 < 0) return out;
+  const fw = x1 - x0 + 1, fh = y1 - y0 + 1;
+  const k = Math.min((W * 0.86) / fw, (H * 0.92) / fh);
+  const tw = Math.max(1, Math.round(fw * k)), th = Math.max(1, Math.round(fh * k));
+  const src = { width: fw, height: fh, data: new Uint8Array(fw * fh * 4) };
+  for (let y = 0; y < fh; y++) src.data.set(img.data.subarray(((y0 + y) * img.width + x0) * 4, ((y0 + y) * img.width + x1 + 1) * 4), y * fw * 4);
+  const scaled = resize(src, tw, th);
+  const ox = Math.round((W - tw) / 2), oy = Math.round((H - th) / 2);
+  for (let y = 0; y < th; y++)
+    for (let x = 0; x < tw; x++) {
+      const sp = (y * tw + x) * 4, dp = ((oy + y) * W + ox + x) * 4, a = scaled.data[sp + 3] / 255;
+      for (let c = 0; c < 3; c++) out.data[dp + c] = Math.round(scaled.data[sp + c] * a + 255 * (1 - a));
+    }
+  return out;
 }
 
 /** Studio action: build a missing outfit template (only the boy has no ready-made one) from the book. */

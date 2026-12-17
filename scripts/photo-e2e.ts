@@ -96,9 +96,18 @@ await addTemplate("zainab-hijab", "she", [40, 70, 150]);
 {
   const t = await cb.createTemplateBuild("boy");
   let r = await until(t.id, (x) => x.status !== "running");
-  const jobs = (await db().listJobsByStatus(["queued", "sent", "running", "done", "error"])).filter((j) => j.job_name.startsWith(`cb${t.id.slice(0, 6)}_tplfull`));
-  const usesBook = jobs.every((j) => ((j.payload as { input_paths: string[] }).input_paths[0] ?? "").endsWith("page-06/gen_input.png"));
-  check("boy template is drawn from the book boy and waits for approval", r.status === "awaiting_review" && !!r.ref_full && !!r.ref_outfit && usesBook && !r.character_id, `${r.status} ${r.error ?? ""}`);
+  const jobs = (await db().listJobsByStatus(["queued", "sent", "running", "done", "error"])).filter((j) => j.job_name.startsWith(`cb${t.id.slice(0, 6)}`));
+  const { pageConfig } = await import("../src/server/config");
+  const fromBook = cb.cropFigure(decodeImage(await storage().download(pageConfig(cb.TEMPLATE_SOURCE_PAGE).gen_input)), 1024, 1536);
+  const full = r.ref_full ? decodeImage(await storage().download(r.ref_full)) : null;
+  const same = !!full && Buffer.compare(Buffer.from(encodePng(full)), Buffer.from(encodePng(fromBook))) === 0;
+  check("boy template is the book's own page 6 cut-out (no image model) and waits for approval", r.status === "awaiting_review" && !!r.ref_outfit && same && jobs.length === 0 && !r.character_id, `${r.status} jobs=${jobs.length} same=${same} ${r.error ?? ""}`);
+  if (full && r.ref_outfit) {
+    const out = decodeImage(await storage().download(r.ref_outfit));
+    let changed = 0, whiteHead = true;
+    for (let i = 0; i < out.data.length; i += 4) if (out.data[i] !== full.data[i]) { changed++; if (out.data[i] < full.data[i]) whiteHead = false; }
+    check("outfit reference = the cut-out with only the head painted white", changed > 0 && changed < (out.data.length / 4) * 0.25 && whiteHead, `changed ${changed}`);
+  }
   await cb.reviewAction(t.id, "confirm");
   r = await until(t.id, (x) => x.status !== "running");
   const boy = await db().getCharacterBySlug("boy");

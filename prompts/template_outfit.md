@@ -1,1 +1,0 @@
-Image 1 is a full-body character reference from a 3D-animated children's picture book. Make the matching outfit reference: the same picture with the head, hair and neck removed, so only the clothes and shoes remain, in exactly the same position, size, colours and details. Plain white background, no text.
