@@ -3,7 +3,7 @@
  * new JPEG stream (same Width x Height, /DCTDecode, /DeviceRGB, 8 bpc, no /DecodeParms).
  * Pages are not rebuilt, so the text layer stays untouched. Runs in the browser and in Node.
  */
-import { PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream } from "pdf-lib";
+import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream } from "pdf-lib";
 
 export interface PageImageInfo { page: number; name: string; ref: PDFRef; width: number; height: number }
 
@@ -58,28 +58,83 @@ export function replaceImageStream(doc: PDFDocument, info: PageImageInfo, jpeg: 
   doc.context.assign(info.ref, PDFRawStream.of(dict, jpeg));
 }
 
-export interface AssembleResult { bytes: Uint8Array; replaced: number[]; skipped: Array<{ page: number; reason: string }>; pageCount: number }
+/** Grey masks at the soft mask's pixel size: `front` = the new character, `old` = the old child layer. */
+export interface ChildMasks { front: Uint8Array; old: Uint8Array }
+
+export interface AssembleResult { bytes: Uint8Array; replaced: number[]; skipped: Array<{ page: number; reason: string }>; pageCount: number; masks_rebuilt: number[] }
+
+/**
+ * Pages 5 and 7 draw a soft-masked copy of the art over the lettering. Its soft mask is cut to the
+ * ORIGINAL characters, so after the swap the old child's shape would still cover the lettering and
+ * the new character would sit behind it. Rebuild it: old mask without the old child, plus the new
+ * character. Returns a reason when the mask cannot be rebuilt (it is then left as it was).
+ */
+export function rebuildSoftMask(doc: PDFDocument, info: PageImageInfo, masks: (w: number, h: number) => ChildMasks | null): string | null {
+  const img = doc.context.lookup(info.ref) as PDFStream;
+  const smRef = img.dict.get(PDFName.of("SMask"));
+  if (!(smRef instanceof PDFRef)) return "no soft mask";
+  const sm = doc.context.lookup(smRef);
+  if (!(sm instanceof PDFRawStream)) return "soft mask is not a raw stream";
+  const w = (sm.dict.lookup(PDFName.of("Width")) as PDFNumber).asNumber();
+  const h = (sm.dict.lookup(PDFName.of("Height")) as PDFNumber).asNumber();
+  const bpc = (sm.dict.lookup(PDFName.of("BitsPerComponent")) as PDFNumber | undefined)?.asNumber() ?? 8;
+  const filter = sm.dict.get(PDFName.of("Filter"));
+  if (bpc !== 8) return `soft mask has ${bpc} bits per component`;
+  if (filter && filter !== PDFName.of("FlateDecode")) return `soft mask filter ${String(filter)} not supported`;
+  if (sm.dict.get(PDFName.of("DecodeParms"))) return "soft mask uses a predictor";
+  const oldMask = filter ? decodePDFRawStream(sm).decode() : sm.contents;
+  if (oldMask.length < w * h) return "soft mask data too short";
+  const m = masks(w, h);
+  if (!m) return "no child masks for this page";
+  const out = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) out[i] = Math.max(Math.round(oldMask[i] * (1 - m.old[i] / 255)), m.front[i]);
+  const dict = sm.dict.clone(doc.context);
+  dict.delete(PDFName.of("Filter"));
+  dict.delete(PDFName.of("DecodeParms"));
+  dict.delete(PDFName.of("Length"));
+  const stream = doc.context.flateStream(out, {});
+  for (const [k, v] of dict.entries()) stream.dict.set(k, v);
+  doc.context.assign(smRef, stream);
+  return null;
+}
 
 /**
  * @param makeJpeg called with the target pixel size; returns JPEG bytes (quality 0.93) of the final.
+ * @param makeMasks optional: the child masks of a locked final, used to rebuild soft masks.
  */
 export async function assemblePdf(
   source: Uint8Array,
-  finals: Array<{ page: number; makeJpeg: (width: number, height: number) => Promise<Uint8Array> }>,
+  finals: Array<{
+    page: number;
+    makeJpeg: (width: number, height: number) => Promise<Uint8Array>;
+    makeMasks?: (width: number, height: number) => Promise<ChildMasks | null>;
+  }>,
 ): Promise<AssembleResult> {
   const doc = await PDFDocument.load(source, { updateMetadata: false });
   const replaced: number[] = [];
   const skipped: AssembleResult["skipped"] = [];
+  const masksRebuilt: number[] = [];
   for (const f of finals) {
     if (f.page < 1 || f.page > doc.getPageCount()) { skipped.push({ page: f.page, reason: "page out of range" }); continue; }
     const layers = findPageArtLayers(doc, f.page);
     if (!layers.length) { skipped.push({ page: f.page, reason: "no image XObject on page" }); continue; }
     const jpeg = await f.makeJpeg(layers[0].width, layers[0].height);
-    for (const info of layers) replaceImageStream(doc, info, jpeg);
+    for (const info of layers) {
+      const hasSMask = (doc.context.lookup(info.ref) as PDFStream).dict.get(PDFName.of("SMask")) instanceof PDFRef;
+      replaceImageStream(doc, info, jpeg);
+      if (!hasSMask || !f.makeMasks) continue;
+      const sm = doc.context.lookup((doc.context.lookup(info.ref) as PDFStream).dict.get(PDFName.of("SMask")) as PDFRef) as PDFStream;
+      const w = (sm.dict.lookup(PDFName.of("Width")) as PDFNumber).asNumber();
+      const h = (sm.dict.lookup(PDFName.of("Height")) as PDFNumber).asNumber();
+      const masks = await f.makeMasks(w, h);
+      const why = rebuildSoftMask(doc, info, () => masks);
+      if (why) skipped.push({ page: f.page, reason: `soft mask kept as it was: ${why}` });
+      else masksRebuilt.push(f.page);
+    }
     replaced.push(f.page);
   }
   const bytes = await doc.save({ useObjectStreams: false });
-  return { bytes, replaced, skipped, pageCount: doc.getPageCount() };
+  return { bytes, replaced, skipped, pageCount: doc.getPageCount(), masks_rebuilt: masksRebuilt };
 }
 
 /** Contact sheet helper: the JPEG bytes of each page's image (null if it is not a JPEG stream). */

@@ -33,6 +33,7 @@
     "jpeg-js": "^0.4.4",
     "lucide-react": "^1.93.0",
     "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
     "pngjs": "^7.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

@@ -191,6 +191,100 @@ const historyInPrompt = claudeCalls.some((c) => c.text.includes("EARLIER ATTEMPT
 check("retries carry the page's earlier failures and must-keep list", memCarried && historyInPrompt && (lastMem?.must_keep?.length ?? 0) > 0,
   `cycle=${lastMem?.cycle} history=${lastMem?.history.length} must_keep=${lastMem?.must_keep?.length}`);
 
+// ---- background lock: the final render may zoom, shift and add clouds; only the child may change
+{
+  const { lockBackground } = await import("../src/server/lock");
+  const { rebuildSoftMask, findPageArtLayers } = await import("../src/lib/pdfAssemble");
+  const { decodeImage: dec } = await import("../src/server/image");
+  const W = 600, H = 300;
+  const scene = (x: number, y: number): [number, number, number] => [
+    120 + 60 * Math.sin(x / 23) + 40 * Math.cos(y / 17), 140 + 50 * Math.sin((x + y) / 31), 200 + 40 * Math.cos(x / 41 - y / 29)];
+  const mk = (f: (x: number, y: number) => [number, number, number]) => {
+    const d = new Uint8Array(W * H * 4);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const [r, g, b] = f(x, y); const p = (y * W + x) * 4; d[p] = r; d[p + 1] = g; d[p + 2] = b; d[p + 3] = 255; }
+    return { width: W, height: H, data: d };
+  };
+  const inBox = (x: number, y: number, b: number[]) => x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
+  const OLD = [100, 120, 180, 280], NEW = [300, 110, 380, 280], CLOUD = [40, 20, 140, 60];
+  const girl = (x: number, y: number): [number, number, number] => [230, 60 + ((x * 7 + y * 3) % 50), 90];
+  const original = mk((x, y) => (inBox(x, y, OLD) ? [40, 80, 160] : scene(x, y)));
+  const plate = mk(scene);
+  const oldChild = mk(() => [0, 0, 0]);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) oldChild.data[(y * W + x) * 4 + 3] = inBox(x, y, OLD) ? 255 : 0;
+  const comp = mk((x, y) => (inBox(x, y, NEW) ? girl(x, y) : scene(x, y)));
+  // render: zoomed 1.04x about the centre, shifted, with a new white cloud in the sky
+  const s = 1.04, tx = 6, ty = -4;
+  const finalImg = mk((x, y) => {
+    if (inBox(x, y, CLOUD)) return [250, 250, 250];
+    const px = (x - W / 2 - tx) / s + W / 2, py = (y - H / 2 - ty) / s + H / 2;
+    return inBox(px, py, NEW) ? girl(Math.round(px), Math.round(py)) : scene(px, py);
+  });
+  const res = lockBackground({ original, plate, oldChild, comp, final: finalImg });
+  let bgDiff = 0, bgN = 0, childDiff = 0, childN = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = (y * W + x) * 4;
+    const d = Math.abs(res.image.data[p] - plate.data[p]) + Math.abs(res.image.data[p + 1] - plate.data[p + 1]) + Math.abs(res.image.data[p + 2] - plate.data[p + 2]);
+    if (inBox(x, y, CLOUD)) { bgDiff += d; bgN++; }
+    if (inBox(x, y, [NEW[0] + 8, NEW[1] + 8, NEW[2] - 8, NEW[3] - 8])) { childDiff += Math.abs(res.image.data[p] - 230); childN++; }
+  }
+  check("background lock: render's zoom, shift and new cloud are undone, the new child is kept",
+    res.stats.aligned && Math.abs(res.stats.scale - s) < 0.01 && bgDiff / bgN < 6 && childDiff / childN < 10,
+    `scale=${res.stats.scale} dx=${res.stats.dx} dy=${res.stats.dy} cloud_diff=${(bgDiff / bgN).toFixed(1)} child_diff=${(childDiff / childN).toFixed(1)}`);
+
+  const lockedPrs = prs.filter((p) => p.final_approved && p.page !== 1);
+  let lockedOk = lockedPrs.length > 0;
+  for (const p of lockedPrs) {
+    if (!/_locked\.png$/.test(p.current_final_path ?? "")) { lockedOk = false; continue; }
+    if (!(await storage().exists(p.current_final_path!.replace(/_locked\.png$/, "_locked_masks.png")))) lockedOk = false;
+  }
+  const lockLogs = logs.filter((l) => /^Background locked/.test(l.message)).length;
+  check("every finished child page uses the locked final + mask, and the log says so", lockedOk && lockLogs >= lockedPrs.length, `pages=${lockedPrs.map((p) => p.page).join(",")} logs=${lockLogs}`);
+
+  // soft-masked overlay (pages 5/7): old child shape leaves the mask, the new child joins it
+  const doc = await PDFDocument.create();
+  const pg = doc.addPage([W, H]);
+  const baseImg = await doc.embedPng(encodePng(original));
+  const overlay = mk(() => [0, 0, 0]);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) overlay.data[(y * W + x) * 4 + 3] = inBox(x, y, OLD) || inBox(x, y, [450, 100, 520, 280]) ? 255 : 0;
+  const ovImg = await doc.embedPng(encodePng(overlay));
+  pg.drawImage(baseImg, { x: 0, y: 0, width: W, height: H });
+  pg.drawText("HERE I AM", { x: 300, y: 150, size: 40 });
+  pg.drawImage(ovImg, { x: 0, y: 0, width: W, height: H });
+  await doc.flush();
+  const layers = findPageArtLayers(doc, 1);
+  const ov = layers.find((l) => (doc.context.lookup(l.ref) as any).dict.get(PDFName.of("SMask")));
+  const m = dec(encodePng(res.masks));
+  const front = new Uint8Array(W * H), old = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) { front[i] = m.data[i * 4]; old[i] = m.data[i * 4 + 1]; }
+  const why = ov ? rebuildSoftMask(doc, ov, () => ({ front, old })) : "no overlay";
+  const { decodePDFRawStream } = await import("pdf-lib");
+  const smRef = ov ? (doc.context.lookup(ov.ref) as any).dict.get(PDFName.of("SMask")) : null;
+  const sm = smRef ? decodePDFRawStream(doc.context.lookup(smRef) as any).decode() : new Uint8Array();
+  const at = (x: number, y: number) => sm[y * W + x];
+  check("front mask over the lettering: old child removed, new child and other characters kept",
+    why === null && at(140, 200) === 0 && at(340, 200) > 200 && at(480, 200) === 255 && at(20, 20) === 0,
+    `why=${why} old=${at(140, 200)} new=${at(340, 200)} other=${at(480, 200)}`);
+}
+
+// ---- story text boxes come from the PDF; big display lettering is ignored
+{
+  const { textBoxesFromPdf, boxesInGenInput, textAreaClause } = await import("../src/server/textBoxes");
+  const { StandardFonts } = await import("pdf-lib");
+  const doc = await PDFDocument.create();
+  const pg = doc.addPage([1000, 500]);
+  const art = await doc.embedPng(encodePng(placeholder(400, 200, [100, 150, 220], ["ART"])));
+  pg.drawImage(art, { x: 0, y: 0, width: 1000, height: 500 });
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  pg.drawText("The hole grew deeper.", { x: 550, y: 440, size: 20, font });
+  pg.drawText("DIG", { x: 50, y: 50, size: 90, font });
+  const boxes = await textBoxesFromPdf(await doc.save(), 1);
+  const b = boxes?.[0];
+  const clause = textAreaClause(boxesInGenInput(8, [{ x0: 0, y0: 0, x1: 5000, y1: 5000 }]));
+  check("story text boxes are read from the PDF (body text only) and named in the generate prompt",
+    boxes?.length === 1 && !!b && Math.abs(b.x0 - 0.55) < 0.01 && Math.abs(b.y0 - 0.086) < 0.01 && clause.includes("story text"),
+    JSON.stringify(boxes));
+}
+
 // OpenAI refuses the coder request (generic 400) while the notes are in it: the page must re-composite without notes
 process.env.MOCK_CLAUDE_ACCEPT_RATE = "1";
 process.env.MOCK_N8N_ERROR_RATE = "0";
@@ -208,7 +302,7 @@ process.env.MOCK_N8N_REFUSE_NOTES = "false";
 const rp = (await db().listPageRuns(refused.id))[0];
 const rLogs = await db().listLogs(refused.id, undefined, 10000);
 const rJobs = await db().listJobsByRun(refused.id);
-const stripped = rJobs.find((j) => (j.payload as any)._meta?.notes_stripped);
+const stripped = rJobs.find((j) => (j.payload as any)._meta?.plain_template);
 const noNotes = !!stripped && !String((stripped.payload as any).instructions).includes("(mock) Keep the bench");
 check("OpenAI-refused coder job re-composites from the template without notes, then finishes",
   rp.step === "done" && noNotes && rLogs.some((l) => /refused by OpenAI/.test(l.message)), `step=${rp.step} stripped=${stripped?.job_name}`);

@@ -66,6 +66,19 @@ values of the secret variables.
   Claude is called only at decision points, each as a short independent call with a cached system
   prompt and cached reference images (`src/server/claude.ts`). Every call is logged to `agent_log`
   with tokens and cost (prices in `src/lib/pricing.ts`, editable in Settings).
+- **Background lock.** The final render is a full-page image edit, and the image model redraws
+  the whole page (slight zoom and shift, new clouds and trees, sometimes behind the text). After
+  every final/fallback render, `src/server/lock.ts` rebuilds the page in code: pixels outside the
+  swapped area come from the original page, the old layer's area from the composite, and only the
+  new character from the render, aligned to the page by a scale + shift search. If the render
+  cannot be aligned, the final is re-run, then the character is taken from the composite. Output:
+  `<render>_locked.png` plus `<render>_locked_masks.png` (R = new character, G = old child layer).
+- **Story text stays clear.** `src/server/textBoxes.ts` reads the body-text boxes from the source
+  PDF (pdf.js; big lettering like DIG is ignored). The generate prompt names that area, a
+  generated layer that reaches into it is rejected before review, and the lock never lets the
+  render change pixels behind the text.
+- **Characters in front of lettering (pages 5, 7).** Assembly rebuilds the soft mask of the
+  overlay copy from the masks file: the old child's shape is removed, the new character added.
 - **No approvals.** Claude sees the original page at every step (prompt, layer review, composite
   notes and review, QC fixes, final review) and writes a must-keep checklist of everything the
   child holds or touches (e.g. the page 5 balloon). Every failure is remembered in the job's

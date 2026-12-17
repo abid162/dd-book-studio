@@ -18,11 +18,16 @@ import { getSettings, type Settings } from "./settings";
 import {
   compositeInstructions, coverPrompt, fallbackPrompt, finalPrompt, fixInstructions, generatePrompt, isRequestRefused, NEUTRAL_NOTES_RULE, shortenForRetry, toAscii, withNotes,
 } from "./prompts";
+import { decodeImage, encodePng } from "./image";
+import { describeLock, lockBackground, type LockStats } from "./lock";
+import { boxesInGenInput, boxMask, mergeBoxes, pageTextBoxes, textAreaClause } from "./textBoxes";
 import { COVER_PAGE, type Character, type Job, type JobKind, type PageRun, type Run } from "./types";
 
 export const WAITING_STEPS = ["generate", "review_comp", "qc", "final", "fallback"] as const;
 export const ACTION_STEPS = ["pending", "composite"] as const;
 const STALE_REVIEW_MS = 10 * 60_000;
+/** Times per page a refused dd-code job is swapped for the plain template. */
+const REFUSAL_LIMIT = 3;
 
 type Tag = "gen" | "cover" | "comp" | "compfix" | "qc" | "final" | "fallback";
 const TAG_KIND: Record<Tag, JobKind> = { gen: "generate", cover: "generate", comp: "code", compfix: "code", qc: "qc", final: "generate", fallback: "generate" };
@@ -142,22 +147,24 @@ async function needsHuman(ctx: Ctx, pr: PageRun, reason: string) {
 async function handleJobError(ctx: Ctx, pr: PageRun, job: Job) {
   const m = meta(job);
   const err = job.result?.error ?? "unknown error";
-  const retries = Number(m.retries ?? (m.retry_of ? 1 : 0));
-  if (retries >= ctx.settings.limits.job_retries) {
-    await needsHuman(ctx, pr, `job ${job.job_name} failed ${retries + 1} times in n8n (${err}); this is a connection or service problem, not an art problem`);
-    return false;
-  }
-  // OpenAI refused the coder request: the page notes tripped its filter. Re-composite once from the plain
-  // template (no Claude notes, no fix list) before spending a normal retry.
-  if (job.kind === "code" && isRequestRefused(err) && !m.notes_stripped && ctx.page !== COVER_PAGE && pr.current_gen_path) {
+  // OpenAI refused the coder request (bare 400): Claude's notes or fix list tripped its filter. Re-composite
+  // from the plain template (no notes, no fix list), which OpenAI accepts. Checked before the retry limit so a
+  // refusal never ends in needs_human; bounded by REFUSAL_LIMIT per page, and never repeats a plain job.
+  const refusals = Number(m.refusals ?? 0);
+  if (job.kind === "code" && isRequestRefused(err) && ctx.page !== COVER_PAGE && pr.current_gen_path && !m.plain_template && refusals < REFUSAL_LIMIT) {
     const pc = pageConfig(ctx.page);
     const files = { original: pc.original, plate: pc.plate, child: pc.child, gen_input: pc.gen_input, gen: pr.current_gen_path };
-    await log(ctx.run.id, ctx.page, `Job ${job.job_name} was refused by OpenAI (generic 400, likely its filter on the page notes); re-compositing from the template without notes.`);
+    await log(ctx.run.id, ctx.page, `Job ${job.job_name} was refused by OpenAI (generic 400, likely its filter on the notes); re-compositing from the template without notes (${refusals + 1}/${REFUSAL_LIMIT}).`);
     await enqueue(ctx, "comp", {
       input_paths: [files.original, files.plate, files.child, files.gen_input, files.gen],
       instructions: compositeInstructions(pc, ctx.character, files, ""), model: "gpt-6.2-astra", effort: "high",
-    }, { ...m, retry_of: job.job_name, notes_stripped: true });
+    }, { mem: m.mem, retry_of: job.job_name, refusals: refusals + 1, plain_template: true });
     await setStep(pr, { step: "review_comp" });
+    return false;
+  }
+  const retries = Number(m.retries ?? (m.retry_of ? 1 : 0));
+  if (retries >= ctx.settings.limits.job_retries) {
+    await needsHuman(ctx, pr, `job ${job.job_name} failed ${retries + 1} times in n8n (${err}); this is a connection or service problem, not an art problem`);
     return false;
   }
   const tag = parseTag(job.job_name)!;
@@ -223,6 +230,7 @@ async function startGenerate(ctx: Ctx, pr: PageRun, mem: PageMemory) {
     return;
   }
   const pc = pageConfig(ctx.page);
+  const textClause = textAreaClause(boxesInGenInput(ctx.page, await pageTextBoxes(ctx.page)));
   const { output } = await callClaude({
     tool: "write_generate_prompt", runId: run.id, page: ctx.page, model: run.claude_model,
     refs: refs(c),
@@ -237,6 +245,7 @@ async function startGenerate(ctx: Ctx, pr: PageRun, mem: PageMemory) {
       `Original: ${pc.orig_desc}`,
       characterText(c),
       pr.notes ? `Human notes: ${pr.notes}` : "",
+      textClause ? `Story text (live text printed over the art, not visible in these images):${textClause} Say this in the pose detail too, e.g. a hair bun or raised hand must stay below that line.` : "",
       mem.cycle > 1 ? `This is restart ${mem.cycle} of this page. Write a prompt that avoids every earlier failure below.` : "",
       memoryText(mem),
     ].filter(Boolean).join("\n"),
@@ -244,7 +253,7 @@ async function startGenerate(ctx: Ctx, pr: PageRun, mem: PageMemory) {
   const mustKeep = output.must_keep.length ? output.must_keep : mem.must_keep;
   const memNext: PageMemory = { ...mem, must_keep: mustKeep };
   const keepClause = mustKeep.length ? ` Keep all of these exactly as in image 1, whole and inside the frame: ${mustKeep.join("; ")}.` : "";
-  const prompt = generatePrompt(pc, c, output.prompt, pr.notes) + keepClause;
+  const prompt = generatePrompt(pc, c, output.prompt, pr.notes) + keepClause + textClause;
   await enqueue(ctx, "gen", { size: pc.map.size, input_paths: [pc.gen_input, c.ref_full_path, c.ref_outfit_path], prompt }, { mem: memNext });
   await setStep(pr, { step: "generate", attempt: 1, notes: null });
 }
@@ -287,7 +296,12 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
       const prevPrompt = String(publicPayload(job).prompt ?? "");
       const mem = memOf(job);
 
-      const review = isCover
+      // deterministic check first: the new character must stay out of the story text
+      const textHit = isCover ? null : await textOverlapInGen(ctx.page, gen);
+      if (textHit) await log(run.id, ctx.page, `Generated layer rejected without review: ${textHit}`);
+      const review = textHit
+        ? { output: { verdict: "reject" as const, problems: [textHit], revised_prompt_or_fix: undefined as string | undefined } }
+        : isCover
         ? await callClaude({
             tool: "review_image", runId: run.id, page: ctx.page, model: run.claude_model, refs: refs(c),
             images: [{ label: "Original cover:", path: bookConfig().cover.image }, { label: "Generated cover:", path: gen }],
@@ -464,11 +478,25 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
       const job = await latestJob(run.id, ctx.page);
       if (!job || !["done", "error"].includes(job.status)) return false;
       if (job.status === "error") return handleJobError(ctx, pr, job);
-      const fin = imageOut(job);
-      if (!fin) return handleJobError(ctx, pr, { ...job, result: { outputs: [], error: "no image output" } });
+      const rendered = imageOut(job);
+      if (!rendered) return handleJobError(ctx, pr, { ...job, result: { outputs: [], error: "no image output" } });
       const m = meta(job) as { qc_fixes?: string[]; extra_fixes?: string[]; final_reruns?: number; fallbacks?: number };
       const counters = { final_reruns: m.final_reruns ?? 0, fallbacks: m.fallbacks ?? 0 };
       const mem = memOf(job);
+      // The render redraws the whole page; put every pixel outside the swapped area back from the
+      // original so clouds, trees and zoom never change behind the text.
+      let fin = rendered;
+      if (!isCover && pr.current_comp_path) {
+        const locked = await lockFinal(ctx.page, pr.current_comp_path, rendered);
+        fin = locked.path;
+        await log(run.id, ctx.page, describeLock(locked.stats));
+        if (!locked.stats.aligned && counters.final_reruns < settings.limits.final_reruns) {
+          const extra = [...(m.extra_fixes ?? []), DRIFT_FIX];
+          await enqueueFinal(ctx, { ...pr, current_final_path: fin }, m.qc_fixes ?? [], extra, { ...counters, final_reruns: counters.final_reruns + 1 }, remember(mem, "final render redrew the background (zoom/shift/new objects)"));
+          await setStep(pr, { step: "final", attempt: pr.attempt + 1, notes: null, current_final_path: fin });
+          return false;
+        }
+      }
       pr = await setStep(pr, { step: "review_final", current_final_path: fin });
       const pc = pageConfig(ctx.page);
       const { output: o } = await callClaude({
@@ -481,6 +509,7 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
         ],
         text: [
           `Review the final render of page ${ctx.page} against the original page, object by object. Anything from the original that is missing or changed (other than the swapped child) is a defect: name it in fix_sentence.`,
+          isCover ? "" : "Everything outside the swapped character has already been copied back from the original page in code, so the background, clouds and text area are pixel-identical to the original; judge the character, its edges and how it sits in the scene.",
           `Check: outfit matches the references; medals spelled exactly "Moo"/"Baa" (only on characters present); bear logos present on hat and vest if the bear is present; nothing moved vs the composite; the ${c.pronoun === "she" ? "girl" : "boy"} does not look pasted on. If the character reads too small, say "reads too small" in reason.`,
           `Scene: ${pc.scene}`,
           characterText(c),
@@ -515,6 +544,55 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
     case "needs_human":
       return false;
   }
+}
+
+const DRIFT_FIX = "Keep the framing exactly as in image 1: same zoom, same position of every object, no new clouds, trees or objects, especially in the empty sky areas.";
+
+/**
+ * Background lock: rebuild the page from the original + composite + the aligned render (see lock.ts).
+ * Writes <render>_locked.png and <render>_locked_masks.png next to the render.
+ */
+export async function lockFinal(page: number, compPath: string, renderPath: string): Promise<{ path: string; stats: LockStats }> {
+  const pc = pageConfig(page);
+  const st = storage();
+  const load = async (p: string) => decodeImage(await st.download(p));
+  const [original, plate, oldChild, comp, final] = await Promise.all([load(pc.original), load(pc.plate), load(pc.child), load(compPath), load(renderPath)]);
+  const boxes = await pageTextBoxes(page);
+  const textMask = boxes.length ? boxMask(boxes, original.width, original.height, pc.map.page_w, pc.map.page_h) : undefined;
+  const res = lockBackground({ original, plate, oldChild, comp, final, textMask });
+  const base = renderPath.replace(/\.(png|jpe?g|webp)$/i, "");
+  const path = `${base}_locked.png`;
+  await st.upload(path, encodePng(res.image), "image/png");
+  await st.upload(maskPathFor(path)!, encodePng(res.masks), "image/png");
+  return { path, stats: res.stats };
+}
+
+/**
+ * Does the generated layer reach into the story text? Checks non-white pixels of the generated
+ * layer inside the text boxes (mapped into gen_input space). Returns a problem sentence or null.
+ */
+export async function textOverlapInGen(page: number, genPath: string): Promise<string | null> {
+  const boxes = boxesInGenInput(page, await pageTextBoxes(page));
+  if (!boxes.length) return null;
+  const [gw, gh] = pageConfig(page).map.size.split("x").map(Number);
+  const img = decodeImage(await storage().download(genPath));
+  const sx = img.width / gw, sy = img.height / gh;
+  let hit = 0, area = 0;
+  for (const b of mergeBoxes(boxes)) {
+    for (let y = Math.floor(b.y0 * sy); y < Math.min(img.height, Math.ceil(b.y1 * sy)); y++)
+      for (let x = Math.floor(b.x0 * sx); x < Math.min(img.width, Math.ceil(b.x1 * sx)); x++) {
+        const p = (y * img.width + x) * 4;
+        area++;
+        if (img.data[p + 3] > 128 && Math.min(img.data[p], img.data[p + 1], img.data[p + 2]) < 215) hit++;
+      }
+  }
+  if (hit < Math.max(120, area * 0.004)) return null;
+  return `the character reaches into the story text area (${hit} px inside it); the text is printed there, so hair, bun, hands and held objects must stay out of it.${textAreaClause(boxes)}`;
+}
+
+/** The mask image that belongs to a locked final (null for finals that were not locked). */
+export function maskPathFor(finalPath: string): string | null {
+  return /_locked\.png$/i.test(finalPath) ? finalPath.replace(/_locked\.png$/i, "_locked_masks.png") : null;
 }
 
 function stripRouting(body: Record<string, unknown>) {
