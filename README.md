@@ -66,6 +66,14 @@ values of the secret variables.
   Claude is called only at decision points, each as a short independent call with a cached system
   prompt and cached reference images (`src/server/claude.ts`). Every call is logged to `agent_log`
   with tokens and cost (prices in `src/lib/pricing.ts`, editable in Settings).
+- **No approvals.** Claude sees the original page at every step (prompt, layer review, composite
+  notes and review, QC fixes, final review) and writes a must-keep checklist of everything the
+  child holds or touches (e.g. the page 5 balloon). Every failure is remembered in the job's
+  `_meta.mem` and shown to later prompts and reviews. When a stage runs out of tries the page
+  starts a new round from a fresh prompt (`limits.page_cycles`); a composite fault that is really
+  in the generated layer goes straight back to generation. After the last round the page finishes
+  with its latest result. Only repeated n8n job errors (`limits.job_retries`) put a page in
+  `needs_human`. "Force accept" in the page menu is a manual override.
 - **Jobs** go into the `jobs` table as `queued`. The **dispatcher** (scheduled, every minute) sends
   at most 3 per invocation, never more than `MAX_PARALLEL_JOBS` in flight and at least
   `JOB_SPACING_SECONDS` apart, times out stuck jobs (15 min `dd-code`, 5 min others), and kicks

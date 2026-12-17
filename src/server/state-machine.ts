@@ -2,6 +2,10 @@
  * Deterministic per-page state machine (§6). advance(runId, page) performs transitions for one
  * page; Claude is only called at decision points, each as a short independent call.
  *
+ * No step waits for a person: when a stage runs out of tries, the page restarts with a fresh
+ * prompt that remembers what failed (limits.page_cycles), and after that carries on with its
+ * latest result. Only repeated n8n job errors stop a page (needs_human).
+ *
  * Waiting steps (wait for a job): generate, review_comp, qc, final, fallback.
  * Action steps (do work immediately): pending, composite.
  * Transient steps (Claude is reviewing): review_gen, review_final.
@@ -12,7 +16,7 @@ import { storage } from "./storage";
 import { callClaude, type LabeledImage } from "./claude";
 import { getSettings, type Settings } from "./settings";
 import {
-  compositeInstructions, coverPrompt, fallbackPrompt, finalPrompt, fixInstructions, generatePrompt, shortenForRetry, withNotes,
+  compositeInstructions, coverPrompt, fallbackPrompt, finalPrompt, fixInstructions, generatePrompt, shortenForRetry, toAscii, withNotes,
 } from "./prompts";
 import { COVER_PAGE, type Character, type Job, type JobKind, type PageRun, type Run } from "./types";
 
@@ -63,6 +67,14 @@ export async function enqueue(
   meta: Record<string, unknown> = {},
 ): Promise<Job> {
   const NN = pad(ctx.page);
+  // carry the page's memory (cycle, earlier failures, must-keep checklist) from job to job
+  if (!meta.mem) {
+    const prev = await latestJob(ctx.run.id, ctx.page);
+    const prevMem = prev ? (((prev.payload as Record<string, unknown>)._meta ?? {}) as Record<string, unknown>).mem : undefined;
+    if (prevMem) meta = { ...meta, mem: prevMem };
+  }
+  // n8n's dd-code request fails with a 400 on non-ASCII text
+  if (TAG_KIND[tag] === "code" && typeof body.instructions === "string") body = { ...body, instructions: toAscii(body.instructions) };
   const prefix = `${runShort(ctx.run.id)}_p${NN}_${tag}_v`;
   const v = (await db().countJobsWithPrefix(prefix)) + 1;
   const job_name = `${prefix}${v}`;
@@ -102,25 +114,45 @@ async function setStep(pr: PageRun, patch: Partial<PageRun>) {
   return r;
 }
 
+// ---------------------------------------------------------------- page memory
+/** What a page has learned so far; carried in every job's _meta.mem so retries don't repeat mistakes. */
+export interface PageMemory { cycle: number; history: string[]; must_keep: string[] }
+const FRESH: PageMemory = { cycle: 1, history: [], must_keep: [] };
+
+function memOf(job: Job | null): PageMemory {
+  const m = job ? (meta(job).mem as Partial<PageMemory> | undefined) : undefined;
+  return { cycle: m?.cycle ?? 1, history: m?.history ?? [], must_keep: m?.must_keep ?? [] };
+}
+function remember(mem: PageMemory, entry: string): PageMemory {
+  return { ...mem, history: [...mem.history, entry.replace(/\s+/g, " ").trim()].slice(-12) };
+}
+function memoryText(mem: PageMemory) {
+  return [
+    mem.must_keep.length ? `MUST-KEEP CHECKLIST (from the original page; each must be present, whole and inside the frame):\n${mem.must_keep.map((m) => `- ${m}`).join("\n")}` : "",
+    mem.history.length ? `EARLIER ATTEMPTS ON THIS PAGE FAILED FOR THESE REASONS (do not repeat them):\n${mem.history.map((m) => `- ${m}`).join("\n")}` : "",
+  ].filter(Boolean).join("\n\n");
+}
+
 async function needsHuman(ctx: Ctx, pr: PageRun, reason: string) {
   await log(ctx.run.id, ctx.page, `Needs human: ${reason}`);
   return setStep(pr, { step: "needs_human" });
 }
 
-/** Retry an errored job once with a new name (_v<n+1>); dd-code retries drop the self-check paragraph. */
+/** Re-send an errored job with a new name (_v<n+1>), up to limits.job_retries times; dd-code retries drop the self-check paragraph. */
 async function handleJobError(ctx: Ctx, pr: PageRun, job: Job) {
   const m = meta(job);
   const err = job.result?.error ?? "unknown error";
-  if (m.retry_of) {
-    await needsHuman(ctx, pr, `job ${job.job_name} failed again (${err})`);
+  const retries = Number(m.retries ?? (m.retry_of ? 1 : 0));
+  if (retries >= ctx.settings.limits.job_retries) {
+    await needsHuman(ctx, pr, `job ${job.job_name} failed ${retries + 1} times in n8n (${err}); this is a connection or service problem, not an art problem`);
     return false;
   }
   const tag = parseTag(job.job_name)!;
   const body = publicPayload(job);
   delete body.job_name; delete body.output_prefix; delete body.run_id; delete body.page;
   if (job.kind === "code" && typeof body.instructions === "string") body.instructions = shortenForRetry(body.instructions);
-  await log(ctx.run.id, ctx.page, `Job ${job.job_name} failed (${err}); retrying once.`);
-  await enqueue(ctx, tag, body, { ...m, retry_of: job.job_name });
+  await log(ctx.run.id, ctx.page, `Job ${job.job_name} failed (${err}); retrying (${retries + 1}/${ctx.settings.limits.job_retries}).`);
+  await enqueue(ctx, tag, body, { ...m, retry_of: job.job_name, retries: retries + 1 });
   await setStep(pr, {});
   return false;
 }
@@ -163,6 +195,61 @@ export async function maybeFinishRun(runId: string) {
   }
 }
 
+/**
+ * Start (or restart) a page: Claude looks at the full original page and the old layer, writes the
+ * pose detail and a must-keep checklist, and the generate job is queued.
+ */
+async function startGenerate(ctx: Ctx, pr: PageRun, mem: PageMemory) {
+  const { run, character: c } = ctx;
+  if (ctx.page === COVER_PAGE) {
+    const cover = bookConfig().cover;
+    const lessons = mem.history.length ? ` Avoid these earlier problems: ${mem.history.join("; ")}.` : "";
+    const prompt = coverPrompt(c, cover.pose, pr.notes) + lessons;
+    await enqueue(ctx, "cover", { size: "1024x1024", input_paths: [cover.image, c.ref_full_path, c.ref_outfit_path, ...bookConfig().brand_refs], prompt }, { mem });
+    await setStep(pr, { step: "generate", attempt: 1, notes: null });
+    return;
+  }
+  const pc = pageConfig(ctx.page);
+  const { output } = await callClaude({
+    tool: "write_generate_prompt", runId: run.id, page: ctx.page, model: run.claude_model,
+    refs: refs(c),
+    images: [
+      { label: "Image A (the ORIGINAL full page, for scene, light, scale and every object the boy holds or touches):", path: pc.original },
+      { label: "Image 1 (gen_input: the original boy's layer on white; this is what the image model receives):", path: pc.gen_input },
+    ],
+    text: [
+      `Page ${ctx.page}. Write the pose detail for the generate prompt. Look at the original page closely and name every object the boy holds or touches, and where it sits in the frame (for example a balloon above his hand, fully inside the frame).`,
+      `Pose: ${pc.pose}`,
+      `Scene: ${pc.scene}`,
+      `Original: ${pc.orig_desc}`,
+      characterText(c),
+      pr.notes ? `Human notes: ${pr.notes}` : "",
+      mem.cycle > 1 ? `This is restart ${mem.cycle} of this page. Write a prompt that avoids every earlier failure below.` : "",
+      memoryText(mem),
+    ].filter(Boolean).join("\n"),
+  });
+  const mustKeep = output.must_keep.length ? output.must_keep : mem.must_keep;
+  const memNext: PageMemory = { ...mem, must_keep: mustKeep };
+  const keepClause = mustKeep.length ? ` Keep all of these exactly as in image 1, whole and inside the frame: ${mustKeep.join("; ")}.` : "";
+  const prompt = generatePrompt(pc, c, output.prompt, pr.notes) + keepClause;
+  await enqueue(ctx, "gen", { size: pc.map.size, input_paths: [pc.gen_input, c.ref_full_path, c.ref_outfit_path], prompt }, { mem: memNext });
+  await setStep(pr, { step: "generate", attempt: 1, notes: null });
+}
+
+/**
+ * Limits for this stage are used up. Restart the page from a fresh generate prompt that knows what
+ * failed, or, once page_cycles are used up, carry on with what we have so the page still finishes.
+ * Returns true when a restart was queued.
+ */
+async function restartPage(ctx: Ctx, pr: PageRun, mem: PageMemory, reason: string): Promise<boolean> {
+  const cycles = ctx.settings.limits.page_cycles;
+  if (mem.cycle >= cycles) return false;
+  const next = remember({ ...mem, cycle: mem.cycle + 1 }, reason);
+  await log(ctx.run.id, ctx.page, `Restarting page (round ${next.cycle} of ${cycles}): ${reason}`);
+  await startGenerate(ctx, { ...pr, notes: pr.notes }, next);
+  return true;
+}
+
 async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
   const { run, character: c, settings } = ctx;
   const isCover = ctx.page === COVER_PAGE;
@@ -170,30 +257,9 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
   switch (pr.step) {
     // ------------------------------------------------ pending: write generate prompt
     case "pending": {
-      if (isCover) {
-        const cover = bookConfig().cover;
-        const prompt = coverPrompt(c, cover.pose, pr.notes);
-        await enqueue(ctx, "cover", { size: "1024x1024", input_paths: [cover.image, c.ref_full_path, c.ref_outfit_path, ...bookConfig().brand_refs], prompt });
-        await setStep(pr, { step: "generate", attempt: 1, notes: null });
-        return false;
-      }
-      const pc = pageConfig(ctx.page);
-      const { output } = await callClaude({
-        tool: "write_generate_prompt", runId: run.id, page: ctx.page, model: run.claude_model,
-        refs: refs(c),
-        images: [{ label: "Image 1 (gen_input: the original boy's layer on white):", path: pc.gen_input }],
-        text: [
-          `Page ${ctx.page}. Write the pose detail for the generate prompt.`,
-          `Pose: ${pc.pose}`,
-          `Scene: ${pc.scene}`,
-          `Original: ${pc.orig_desc}`,
-          characterText(c),
-          pr.notes ? `Human notes: ${pr.notes}` : "",
-        ].filter(Boolean).join("\n"),
-      });
-      const prompt = generatePrompt(pc, c, output.prompt, pr.notes);
-      await enqueue(ctx, "gen", { size: pc.map.size, input_paths: [pc.gen_input, c.ref_full_path, c.ref_outfit_path], prompt });
-      await setStep(pr, { step: "generate", attempt: 1, notes: null });
+      // a reset page (no generated image yet) starts with a clean memory; a human retry keeps it
+      const mem = pr.current_gen_path ? memOf(await latestJob(run.id, ctx.page)) : FRESH;
+      await startGenerate(ctx, pr, mem);
       return false;
     }
 
@@ -206,20 +272,30 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
       if (!gen) return handleJobError(ctx, pr, { ...job, result: { outputs: [], error: "no image output" } });
       pr = await setStep(pr, { step: "review_gen", current_gen_path: gen });
       const prevPrompt = String(publicPayload(job).prompt ?? "");
+      const mem = memOf(job);
 
       const review = isCover
         ? await callClaude({
             tool: "review_image", runId: run.id, page: ctx.page, model: run.claude_model, refs: refs(c),
             images: [{ label: "Original cover:", path: bookConfig().cover.image }, { label: "Generated cover:", path: gen }],
-            text: `Review the generated cover. The child must be the new character in the same pose (${bookConfig().cover.pose}). The title's middle word must read exactly "${c.display_name.toUpperCase()}": check it letter by letter. "The Well" and "Built" unchanged, no other text.\n${characterText(c)}\nCurrent prompt:\n${prevPrompt}\nIf you reject, put a complete revised prompt in revised_prompt_or_fix.`,
+            text: `Review the generated cover. The child must be the new character in the same pose (${bookConfig().cover.pose}). The title's middle word must read exactly "${c.display_name.toUpperCase()}": check it letter by letter. "The Well" and "Built" unchanged, no other text. Every object and character on the original cover must still be there.\n${characterText(c)}\n${memoryText(mem)}\nCurrent prompt:\n${prevPrompt}\nIf you reject, put a complete revised prompt in revised_prompt_or_fix.`,
           })
         : await callClaude({
             tool: "review_image", runId: run.id, page: ctx.page, model: run.claude_model, refs: refs(c),
             images: [
+              { label: "Image A (the ORIGINAL full page):", path: pageConfig(ctx.page).original },
               { label: "Image 1 (gen_input: the original layer):", path: pageConfig(ctx.page).gen_input },
               { label: "Generated replacement:", path: gen },
             ],
-            text: `Review the generated layer for page ${ctx.page}. Same pose, gaze, crop, size and camera as image 1? Outfit exactly as the references? Plain white background, nothing else?\nExpected pose: ${pageConfig(ctx.page).pose}\n${characterText(c)}\nCurrent prompt:\n${prevPrompt}\nIf you reject, put a complete revised prompt in revised_prompt_or_fix.`,
+            text: [
+              `Review the generated layer for page ${ctx.page}. Compare it with the original page and image 1, object by object.`,
+              "Reject if anything the boy holds or touches in the original (or any other element of the layer) is missing, cut off by the frame edge, or changed. Also check: same pose, gaze, crop, size and camera as image 1; outfit exactly as the references; plain white background, nothing else.",
+              `Expected pose: ${pageConfig(ctx.page).pose}`,
+              characterText(c),
+              memoryText(mem),
+              `Current prompt:\n${prevPrompt}`,
+              "If you reject, put a complete revised prompt in revised_prompt_or_fix that names each missing element explicitly.",
+            ].filter(Boolean).join("\n"),
           });
 
       const o = review.output;
@@ -232,14 +308,23 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
         await setStep(pr, { step: "composite", attempt: 0 });
         return true;
       }
+      const memNext = remember(mem, `generated layer rejected: ${o.problems.join("; ")}`);
       if (pr.attempt < settings.limits.generate_tries) {
         const revised = o.revised_prompt_or_fix?.trim() || `${prevPrompt} Fix: ${o.problems.join("; ")}.`;
-        await enqueue(ctx, isCover ? "cover" : "gen", { ...stripRouting(publicPayload(job)), prompt: withNotes(revised, pr.notes) });
+        const keepClause = !isCover && mem.must_keep.length && !revised.includes(mem.must_keep[0]) ? ` Keep all of these exactly as in image 1, whole and inside the frame: ${mem.must_keep.join("; ")}.` : "";
+        await enqueue(ctx, isCover ? "cover" : "gen", { ...stripRouting(publicPayload(job)), prompt: withNotes(revised + keepClause, pr.notes) }, { mem: memNext });
         await setStep(pr, { step: "generate", attempt: pr.attempt + 1, notes: null });
         return false;
       }
-      await needsHuman(ctx, pr, `generation rejected ${pr.attempt} times: ${o.problems.join("; ")}`);
-      return false;
+      if (await restartPage(ctx, pr, mem, `generated layer rejected ${pr.attempt} times: ${o.problems.join("; ")}`)) return false;
+      // out of restarts: keep going with the latest layer so the page still finishes
+      await log(run.id, ctx.page, `Out of restarts; continuing with the latest generated layer. Known issues: ${o.problems.join("; ")}`);
+      if (isCover) {
+        await setStep(pr, { step: "done", final_approved: true, current_final_path: gen });
+        return false;
+      }
+      await setStep(pr, { step: "composite", attempt: 0 });
+      return true;
     }
 
     case "review_gen":
@@ -255,18 +340,25 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
     case "composite": {
       const pc = pageConfig(ctx.page);
       if (!pr.current_gen_path) return !!(await needsHuman(ctx, pr, "no generated image to composite")) && false;
+      const mem = memOf(await latestJob(run.id, ctx.page));
       const files = { original: pc.original, plate: pc.plate, child: pc.child, gen_input: pc.gen_input, gen: pr.current_gen_path };
       const { output } = await callClaude({
         tool: "write_code_notes", runId: run.id, page: ctx.page, model: run.claude_model, refs: [],
         images: [{ label: "Original page:", path: pc.original }, { label: "Accepted generated layer:", path: pr.current_gen_path }],
-        text: `Page ${ctx.page} compositing. The template already covers cut-out, alignment, clean plate, front objects (${pc.front_note}), leftovers and contact shadows. Add only page-specific notes the engineer needs (or an empty string).\nScene: ${pc.scene}\nOriginal: ${pc.orig_desc}${pr.notes ? `\nHuman notes: ${pr.notes}` : ""}`,
+        text: [
+          `Page ${ctx.page} compositing. The template already covers cut-out, alignment, clean plate, front objects (${pc.front_note}), leftovers and contact shadows. Add only page-specific notes the engineer needs (or an empty string). Name any must-keep element the engineer has to protect or restore. Plain ASCII only.`,
+          `Scene: ${pc.scene}`,
+          `Original: ${pc.orig_desc}`,
+          pr.notes ? `Human notes: ${pr.notes}` : "",
+          memoryText(mem),
+        ].filter(Boolean).join("\n"),
       });
       const extra = [output.extra_notes.trim(), pr.notes?.trim() ? `- Also: ${pr.notes.trim()}` : ""].filter(Boolean).join("\n");
       const instructions = compositeInstructions(pc, c, files, extra);
       await enqueue(ctx, "comp", {
         input_paths: [files.original, files.plate, files.child, files.gen_input, files.gen],
         instructions, model: "gpt-6.2-astra", effort: "high",
-      });
+      }, { mem });
       await setStep(pr, { step: "review_comp", attempt: 1, notes: null });
       return false;
     }
@@ -280,28 +372,46 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
       if (!comp) return handleJobError(ctx, pr, { ...job, result: { outputs: [], error: "no composite output" } });
       pr = await setStep(pr, { current_comp_path: comp });
       const pc = pageConfig(ctx.page);
+      const mem = memOf(job);
       const { output: o } = await callClaude({
         tool: "review_image", runId: run.id, page: ctx.page, model: run.claude_model, refs: refs(c),
-        images: [{ label: "Original page:", path: pc.original }, { label: "New composite:", path: comp }],
-        text: `Review the composite for page ${ctx.page}: alignment and position vs the original boy, scale, white fringe, leftovers of the boy (curly brown hair, denim jacket, cargo trousers, blue shoes), objects that must stay in front (${pc.front_note}), contact shadows.\nEngineer's report: ${job.result?.text ?? "(none)"}\nIf you reject, put precise fix instructions for the engineer in revised_prompt_or_fix.`,
+        images: [
+          { label: "Original page:", path: pc.original },
+          { label: "Generated layer that was composited:", path: pr.current_gen_path ?? pc.gen_input },
+          { label: "New composite:", path: comp },
+        ],
+        text: [
+          `Review the composite for page ${ctx.page} against the original page, object by object. Anything from the original that is missing (for example a held balloon) is a reject.`,
+          `Also check: alignment and position vs the original boy, scale, white fringe, leftovers of the boy (curly brown hair, denim jacket, cargo trousers, blue shoes), objects that must stay in front (${pc.front_note}), contact shadows.`,
+          memoryText(mem),
+          `Engineer's report: ${job.result?.text ?? "(none)"}`,
+          "If you reject: when the fault is in the generated layer itself (an element missing or wrong in it), set send_back_to to 'generate' and put a complete revised generate prompt in revised_prompt_or_fix. Otherwise set send_back_to to 'composite' and put precise fix instructions for the engineer in revised_prompt_or_fix (plain ASCII; the engineer can copy missing pixels from the original page).",
+        ].filter(Boolean).join("\n"),
       });
       if (o.verdict === "accept") {
-        await enqueue(ctx, "qc", { input_paths: [comp] });
+        await enqueue(ctx, "qc", { input_paths: [comp] }, { mem });
         await setStep(pr, { step: "qc", attempt: 1 });
         return false;
       }
+      const problems = o.problems.join("; ");
+      const memNext = remember(mem, `composite rejected: ${problems}`);
       const fixesUsed = pr.attempt - 1;
+      if (o.send_back_to === "generate" && await restartPage(ctx, pr, mem, `the generated layer itself is wrong: ${problems}`)) return false;
       if (fixesUsed < settings.limits.comp_fixes) {
-        const fix = o.revised_prompt_or_fix?.trim() || o.problems.join("; ");
+        const fix = o.revised_prompt_or_fix?.trim() || problems;
         const files = { original: pc.original, plate: pc.plate, child: pc.child, gen_input: pc.gen_input, gen: pr.current_gen_path!, composite: comp };
+        const earlier = mem.history.length ? ` Earlier attempts failed for: ${mem.history.join("; ")}. Do not repeat these.` : "";
         await enqueue(ctx, "compfix", {
           input_paths: [files.original, files.plate, files.child, files.gen, files.composite],
-          instructions: fixInstructions(pc, c, files, withNotes(fix, pr.notes)), model: "gpt-6.2-astra", effort: "high",
-        });
+          instructions: fixInstructions(pc, c, files, withNotes(fix + earlier, pr.notes)), model: "gpt-6.2-astra", effort: "high",
+        }, { mem: memNext });
         await setStep(pr, { attempt: pr.attempt + 1, notes: null });
         return false;
       }
-      await needsHuman(ctx, pr, `composite rejected after ${fixesUsed} fixes: ${o.problems.join("; ")}`);
+      if (await restartPage(ctx, pr, mem, `composite rejected after ${fixesUsed} fixes: ${problems}`)) return false;
+      await log(run.id, ctx.page, `Out of restarts; continuing with the latest composite. Known issues: ${problems}`);
+      await enqueue(ctx, "qc", { input_paths: [comp] }, { mem: memNext });
+      await setStep(pr, { step: "qc", attempt: 1 });
       return false;
     }
 
@@ -314,11 +424,23 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
       let report = job.result?.text ?? "";
       if (!report && txtPath) report = new TextDecoder().decode(await storage().download(txtPath));
       pr = await setStep(pr, { current_qc_path: txtPath });
+      const pc = pageConfig(ctx.page);
+      const mem = memOf(job);
       const { output } = await callClaude({
-        tool: "qc_to_fixes", runId: run.id, page: ctx.page, model: run.claude_model, refs: [], images: [],
-        text: `Convert this QC report for page ${ctx.page} into plain fix sentences for the final render. Ignore pure resolution/print-size notes. Rewrite hair/clothing details to match the new character.\n${characterText(c)}\n\nQC REPORT:\n${report}`,
+        tool: "qc_to_fixes", runId: run.id, page: ctx.page, model: run.claude_model, refs: [],
+        images: [
+          { label: "Original page:", path: pc.original },
+          ...(pr.current_comp_path ? [{ label: "Composite the QC report is about:", path: pr.current_comp_path }] : []),
+        ],
+        text: [
+          `Convert this QC report for page ${ctx.page} into plain fix sentences for the final render. Ignore pure resolution/print-size notes. Rewrite hair/clothing details to match the new character.`,
+          "Look at both images yourself too: add a fix sentence for anything from the original page that is missing or wrong in the composite, even if the QC report did not mention it.",
+          characterText(c),
+          memoryText(mem),
+          `QC REPORT:\n${report}`,
+        ].filter(Boolean).join("\n"),
       });
-      await enqueueFinal(ctx, pr, output.fixes, [], { final_reruns: 0, fallbacks: 0 });
+      await enqueueFinal(ctx, pr, output.fixes, [], { final_reruns: 0, fallbacks: 0 }, mem);
       await setStep(pr, { step: "final", attempt: 1, notes: null });
       return false;
     }
@@ -333,35 +455,46 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
       if (!fin) return handleJobError(ctx, pr, { ...job, result: { outputs: [], error: "no image output" } });
       const m = meta(job) as { qc_fixes?: string[]; extra_fixes?: string[]; final_reruns?: number; fallbacks?: number };
       const counters = { final_reruns: m.final_reruns ?? 0, fallbacks: m.fallbacks ?? 0 };
+      const mem = memOf(job);
       pr = await setStep(pr, { step: "review_final", current_final_path: fin });
       const pc = pageConfig(ctx.page);
       const { output: o } = await callClaude({
         tool: "review_final", runId: run.id, page: ctx.page, model: run.claude_model,
         refs: [...refs(c), ...brandRefs()],
-        images: [{ label: "Composite (before the final pass):", path: pr.current_comp_path ?? pc.original }, { label: "Final render:", path: fin }],
-        text: `Review the final render of page ${ctx.page}. Check: outfit matches the references; medals spelled exactly "Moo"/"Baa" (only on characters present); bear logos present on hat and vest if the bear is present; nothing moved vs the composite; the ${c.pronoun === "she" ? "girl" : "boy"} does not look pasted on. If the character reads too small, say "reads too small" in reason.\nScene: ${pc.scene}\n${characterText(c)}`,
+        images: [
+          { label: "ORIGINAL page:", path: pc.original },
+          { label: "Composite (before the final pass):", path: pr.current_comp_path ?? pc.original },
+          { label: "Final render:", path: fin },
+        ],
+        text: [
+          `Review the final render of page ${ctx.page} against the original page, object by object. Anything from the original that is missing or changed (other than the swapped child) is a defect: name it in fix_sentence.`,
+          `Check: outfit matches the references; medals spelled exactly "Moo"/"Baa" (only on characters present); bear logos present on hat and vest if the bear is present; nothing moved vs the composite; the ${c.pronoun === "she" ? "girl" : "boy"} does not look pasted on. If the character reads too small, say "reads too small" in reason.`,
+          `Scene: ${pc.scene}`,
+          characterText(c),
+          memoryText(mem),
+        ].filter(Boolean).join("\n"),
       });
       if (o.verdict === "accept") {
         await setStep(pr, { step: "done", final_approved: true });
         await log(run.id, ctx.page, `Final accepted: ${o.reason}`);
         return false;
       }
-      if (o.verdict === "pasted_on") {
-        if (counters.fallbacks < settings.limits.fallbacks) {
-          await enqueueFallback(ctx, pr, /too small/i.test(o.reason), { ...m, ...counters, fallbacks: counters.fallbacks + 1 });
-          await setStep(pr, { step: "fallback", notes: null });
-          return false;
-        }
-        await needsHuman(ctx, pr, `still looks pasted on after ${counters.fallbacks} fallbacks`);
+      const memNext = remember(mem, `final rejected (${o.verdict}): ${o.fix_sentence?.trim() || o.reason}`);
+      if (o.verdict === "pasted_on" && counters.fallbacks < settings.limits.fallbacks) {
+        await enqueueFallback(ctx, pr, /too small/i.test(o.reason), { ...m, ...counters, fallbacks: counters.fallbacks + 1, mem: memNext });
+        await setStep(pr, { step: "fallback", notes: null });
         return false;
       }
-      if (counters.final_reruns < settings.limits.final_reruns) {
+      if (o.verdict === "defect" && counters.final_reruns < settings.limits.final_reruns) {
         const extra = [...(m.extra_fixes ?? []), o.fix_sentence?.trim() || o.reason];
-        await enqueueFinal(ctx, pr, m.qc_fixes ?? [], extra, { ...counters, final_reruns: counters.final_reruns + 1 });
+        await enqueueFinal(ctx, pr, m.qc_fixes ?? [], extra, { ...counters, final_reruns: counters.final_reruns + 1 }, memNext);
         await setStep(pr, { step: "final", attempt: pr.attempt + 1, notes: null });
         return false;
       }
-      await needsHuman(ctx, pr, `final still has a defect after ${counters.final_reruns} re-runs: ${o.reason}`);
+      if (await restartPage(ctx, pr, mem, `final still rejected after ${counters.final_reruns} re-runs and ${counters.fallbacks} fallbacks: ${o.fix_sentence?.trim() || o.reason}`)) return false;
+      // out of restarts: the page finishes with its latest final so the book can still be assembled
+      await setStep(pr, { step: "done", final_approved: true });
+      await log(run.id, ctx.page, `Out of restarts; finished with the latest final. Known issue: ${o.reason}`);
       return false;
     }
 
@@ -380,7 +513,7 @@ function stripRouting(body: Record<string, unknown>) {
 /** Final pass: inputs [composite, ref_full, ref_outfit, ...6 brand refs] at 2048x1024. */
 export async function enqueueFinal(
   ctx: Pick<Ctx, "run" | "page" | "character">, pr: PageRun, qcFixes: string[], extraFixes: string[],
-  counters: { final_reruns: number; fallbacks: number },
+  counters: { final_reruns: number; fallbacks: number }, mem?: PageMemory,
 ) {
   const pc = pageConfig(ctx.page);
   const c = ctx.character;
@@ -389,7 +522,7 @@ export async function enqueueFinal(
   return enqueue(
     ctx, "final",
     { size: "2048x1024", input_paths: [comp, c.ref_full_path, c.ref_outfit_path, ...bookConfig().brand_refs], prompt },
-    { qc_fixes: qcFixes, extra_fixes: extraFixes, ...counters },
+    { qc_fixes: qcFixes, extra_fixes: extraFixes, ...counters, ...(mem ? { mem } : {}) },
   );
 }
 

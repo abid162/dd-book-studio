@@ -8,7 +8,7 @@ import type { ModelPrice } from "../lib/pricing";
 interface S {
   claude_model: string; effort: string; prices: Record<string, ModelPrice>;
   max_parallel_jobs: number; job_spacing_seconds: number;
-  limits: { generate_tries: number; comp_fixes: number; final_reruns: number; fallbacks: number };
+  limits: { generate_tries: number; comp_fixes: number; final_reruns: number; fallbacks: number; page_cycles: number; job_retries: number };
 }
 
 export default function Settings() {
@@ -52,12 +52,14 @@ export default function Settings() {
           <div><label className="label" htmlFor="gap">Job spacing (seconds)</label><input id="gap" type="number" min={0} className="input num" value={s.job_spacing_seconds} onChange={(e) => setS({ ...s, job_spacing_seconds: num(e.target.value) })} /></div>
         </div>
       </Section>
-      <Section title="Retry limits" desc="How many times each step may try again before a page is sent to you for review.">
+      <Section title="Retry limits" desc="Claude retries each step on its own. When a step runs out of tries, the page starts over with a fresh prompt that remembers what went wrong (a new round). After the last restart the page finishes with its best result. Only repeated n8n errors stop a page.">
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {lim("generate_tries", "Generate tries")}
           {lim("comp_fixes", "Composite fixes")}
           {lim("final_reruns", "Final re-runs")}
           {lim("fallbacks", "Fallbacks")}
+          {lim("page_cycles", "Rounds per page")}
+          {lim("job_retries", "n8n error retries")}
         </div>
       </Section>
       <Section title="Prices" desc="USD per million tokens. Used to work out the cost shown on runs and pages.">

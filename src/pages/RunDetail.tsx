@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, age, fmtUsd, type PageView, type RunDetail as RD } from "../lib/api";
 import type { Manifest } from "../lib/assemble";
 import { Badge, Collapsible, ErrorBox, Modal, PageHeader, Progress, Skeleton, Thumb } from "../components/ui";
-import { ArrowLeft, Check, Download, FileDown, Loader2, MoreHorizontal, Pause, Play, RotateCcw } from "lucide-react";
+import { ArrowLeft, Download, FileDown, Loader2, MoreHorizontal, Pause, Play, RotateCcw } from "lucide-react";
 
 export default function RunDetail({ mock }: { mock: boolean }) {
   const { id } = useParams();
@@ -135,12 +135,12 @@ function PageCard({ p, runId, onZoom }: { p: PageView; runId: string; onZoom: (z
         {p.qc_report && <Collapsible title="QC report"><pre className="well max-h-60 overflow-auto p-3 text-[11px] leading-relaxed whitespace-pre-wrap text-ink-200">{p.qc_report}</pre></Collapsible>}
       </div>
       <div className="mt-auto flex flex-wrap gap-1.5 pt-4">
-        <button className={review ? "btn-xs-primary" : "btn-xs"} disabled={act.isPending || p.final_approved} onClick={() => act.mutate("approve")}><Check className="size-3.5" aria-hidden="true" />Approve</button>
-        <button className="btn-xs" disabled={act.isPending} onClick={() => setShowNotes(!showNotes)} aria-expanded={showNotes}><RotateCcw className="size-3.5" aria-hidden="true" />Retry with notes</button>
+        <button className={review ? "btn-xs-primary" : "btn-xs"} disabled={act.isPending} onClick={() => setShowNotes(!showNotes)} aria-expanded={showNotes}><RotateCcw className="size-3.5" aria-hidden="true" />Retry with notes</button>
         <details className="group/more relative ml-auto">
           <summary className="btn-xs cursor-pointer list-none [&::-webkit-details-marker]:hidden" aria-label="More actions"><MoreHorizontal className="size-4" aria-hidden="true" /></summary>
           <div className="absolute right-0 bottom-full z-20 mb-1.5 w-48 overflow-hidden rounded-lg border border-ink-600 bg-ink-850 py-1 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.7)]"
             onClick={(e) => (e.currentTarget.parentElement as HTMLDetailsElement).removeAttribute("open")}>
+            <button className="menu-item" disabled={act.isPending || p.final_approved} onClick={() => act.mutate("approve")}>Force accept this step</button>
             <button className="menu-item" disabled={act.isPending || !p.current_final_path} onClick={() => act.mutate("fallback")}>Run fallback</button>
             <button className="menu-item" disabled={act.isPending} onClick={() => act.mutate("mark-done")}>Mark done</button>
             <button className="menu-item !text-bad" disabled={act.isPending} onClick={() => confirm(`Reset page ${p.page}? Its images and tries are cleared.`) && act.mutate("reset")}>Reset page</button>
