@@ -41,7 +41,7 @@ export async function mockN8nTick(): Promise<number> {
     if (!job || !["sent", "running"].includes(job.status)) continue;
     const finished_at = tick();
     const m = ((job.payload as Record<string, unknown>)._meta ?? {}) as Record<string, unknown>;
-    if (env().MOCK_N8N_REFUSE_NOTES && job.kind === "code" && !m.notes_stripped) {
+    if (env().MOCK_N8N_REFUSE_NOTES && job.kind === "code" && !m.plain_template) {
       const error = 'coder failed: 400 {"error":{"message":"There was an issue with your request. Please check your inputs and try again","type":"invalid_request_error","param":null,"code":null}}';
       await db().updateJob(job.id, { status: "error", result: { outputs: [], error }, finished_at });
       n++;

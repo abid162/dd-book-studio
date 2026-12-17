@@ -26,6 +26,8 @@ import { COVER_PAGE, type Character, type Job, type JobKind, type PageRun, type 
 export const WAITING_STEPS = ["generate", "review_comp", "qc", "final", "fallback"] as const;
 export const ACTION_STEPS = ["pending", "composite"] as const;
 const STALE_REVIEW_MS = 10 * 60_000;
+/** Times per page a refused dd-code job is swapped for the plain template. */
+const REFUSAL_LIMIT = 3;
 
 type Tag = "gen" | "cover" | "comp" | "compfix" | "qc" | "final" | "fallback";
 const TAG_KIND: Record<Tag, JobKind> = { gen: "generate", cover: "generate", comp: "code", compfix: "code", qc: "qc", final: "generate", fallback: "generate" };
@@ -145,22 +147,24 @@ async function needsHuman(ctx: Ctx, pr: PageRun, reason: string) {
 async function handleJobError(ctx: Ctx, pr: PageRun, job: Job) {
   const m = meta(job);
   const err = job.result?.error ?? "unknown error";
-  const retries = Number(m.retries ?? (m.retry_of ? 1 : 0));
-  if (retries >= ctx.settings.limits.job_retries) {
-    await needsHuman(ctx, pr, `job ${job.job_name} failed ${retries + 1} times in n8n (${err}); this is a connection or service problem, not an art problem`);
-    return false;
-  }
-  // OpenAI refused the coder request: the page notes tripped its filter. Re-composite once from the plain
-  // template (no Claude notes, no fix list) before spending a normal retry.
-  if (job.kind === "code" && isRequestRefused(err) && !m.notes_stripped && ctx.page !== COVER_PAGE && pr.current_gen_path) {
+  // OpenAI refused the coder request (bare 400): Claude's notes or fix list tripped its filter. Re-composite
+  // from the plain template (no notes, no fix list), which OpenAI accepts. Checked before the retry limit so a
+  // refusal never ends in needs_human; bounded by REFUSAL_LIMIT per page, and never repeats a plain job.
+  const refusals = Number(m.refusals ?? 0);
+  if (job.kind === "code" && isRequestRefused(err) && ctx.page !== COVER_PAGE && pr.current_gen_path && !m.plain_template && refusals < REFUSAL_LIMIT) {
     const pc = pageConfig(ctx.page);
     const files = { original: pc.original, plate: pc.plate, child: pc.child, gen_input: pc.gen_input, gen: pr.current_gen_path };
-    await log(ctx.run.id, ctx.page, `Job ${job.job_name} was refused by OpenAI (generic 400, likely its filter on the page notes); re-compositing from the template without notes.`);
+    await log(ctx.run.id, ctx.page, `Job ${job.job_name} was refused by OpenAI (generic 400, likely its filter on the notes); re-compositing from the template without notes (${refusals + 1}/${REFUSAL_LIMIT}).`);
     await enqueue(ctx, "comp", {
       input_paths: [files.original, files.plate, files.child, files.gen_input, files.gen],
       instructions: compositeInstructions(pc, ctx.character, files, ""), model: "gpt-6.2-astra", effort: "high",
-    }, { ...m, retry_of: job.job_name, notes_stripped: true });
+    }, { mem: m.mem, retry_of: job.job_name, refusals: refusals + 1, plain_template: true });
     await setStep(pr, { step: "review_comp" });
+    return false;
+  }
+  const retries = Number(m.retries ?? (m.retry_of ? 1 : 0));
+  if (retries >= ctx.settings.limits.job_retries) {
+    await needsHuman(ctx, pr, `job ${job.job_name} failed ${retries + 1} times in n8n (${err}); this is a connection or service problem, not an art problem`);
     return false;
   }
   const tag = parseTag(job.job_name)!;

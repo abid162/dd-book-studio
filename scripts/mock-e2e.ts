@@ -302,7 +302,7 @@ process.env.MOCK_N8N_REFUSE_NOTES = "false";
 const rp = (await db().listPageRuns(refused.id))[0];
 const rLogs = await db().listLogs(refused.id, undefined, 10000);
 const rJobs = await db().listJobsByRun(refused.id);
-const stripped = rJobs.find((j) => (j.payload as any)._meta?.notes_stripped);
+const stripped = rJobs.find((j) => (j.payload as any)._meta?.plain_template);
 const noNotes = !!stripped && !String((stripped.payload as any).instructions).includes("(mock) Keep the bench");
 check("OpenAI-refused coder job re-composites from the template without notes, then finishes",
   rp.step === "done" && noNotes && rLogs.some((l) => /refused by OpenAI/.test(l.message)), `step=${rp.step} stripped=${stripped?.job_name}`);
