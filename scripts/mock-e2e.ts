@@ -191,6 +191,30 @@ const historyInPrompt = claudeCalls.some((c) => c.text.includes("EARLIER ATTEMPT
 check("retries carry the page's earlier failures and must-keep list", memCarried && historyInPrompt && (lastMem?.must_keep?.length ?? 0) > 0,
   `cycle=${lastMem?.cycle} history=${lastMem?.history.length} must_keep=${lastMem?.must_keep?.length}`);
 
+// OpenAI refuses the coder request (generic 400) while the notes are in it: the page must re-composite without notes
+process.env.MOCK_CLAUDE_ACCEPT_RATE = "1";
+process.env.MOCK_N8N_ERROR_RATE = "0";
+process.env.MOCK_N8N_REFUSE_NOTES = "true";
+const refused = await svc.createRun({ name: "refused-notes", character_id: character.id, pages: [18] });
+await svc.runAction(refused.id, "start");
+const deadline3 = Date.now() + 3 * 60_000;
+while (Date.now() < deadline3) {
+  await dispatch({ allowSleep: false });
+  const s = await db().listPageRuns(refused.id);
+  if (s.every((p) => ["done", "needs_human"].includes(p.step))) break;
+  await sleep(100);
+}
+process.env.MOCK_N8N_REFUSE_NOTES = "false";
+const rp = (await db().listPageRuns(refused.id))[0];
+const rLogs = await db().listLogs(refused.id, undefined, 10000);
+const rJobs = await db().listJobsByRun(refused.id);
+const stripped = rJobs.find((j) => (j.payload as any)._meta?.notes_stripped);
+const noNotes = !!stripped && !String((stripped.payload as any).instructions).includes("(mock) Keep the bench");
+check("OpenAI-refused coder job re-composites from the template without notes, then finishes",
+  rp.step === "done" && noNotes && rLogs.some((l) => /refused by OpenAI/.test(l.message)), `step=${rp.step} stripped=${stripped?.job_name}`);
+const notesCall = claudeCalls.find((c) => c.tool === "write_code_notes");
+check("composite-notes request tells Claude to keep body and clothing out", !!notesCall && notesCall.text.includes("Never mention the torso"));
+
 const failed = results.filter((r) => !r[1]);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed. Mock data in ${root}`);
 process.exit(failed.length ? 1 : 0);
