@@ -21,10 +21,10 @@ export const BuildSettingsSchema = z.object({
   probe_pages: z.array(z.number().int()).max(4),
   /** Start the 16-page run automatically once the character is ready. */
   auto_start_run: z.boolean(),
-  /** Wait for the buyer to confirm the character before the run starts. */
-  buyer_confirm: z.boolean(),
-  /** Buyer retries allowed from the confirmation step. */
-  buyer_retries: z.number().int().min(0).max(5),
+  /** The studio approves each character before the run starts (the buyer has no say). Turn off once the flow is trusted. */
+  studio_review: z.boolean(),
+  /** "Try again" rounds the studio can ask for from the review step. */
+  review_retries: z.number().int().min(0).max(5),
   /** Days after a build finishes before the uploaded photos are deleted. */
   photo_retention_days: z.number().int().min(1).max(365),
 });
@@ -32,7 +32,7 @@ export type BuildSettings = z.infer<typeof BuildSettingsSchema>;
 export const DEFAULT_BUILD: BuildSettings = {
   templates: { boy: "boy", girl: "zainab", girl_hijab: "zainab-hijab" },
   candidates: 2, rounds: 3, min_score: 7, probe_pages: [11, 18],
-  auto_start_run: true, buyer_confirm: false, buyer_retries: 2, photo_retention_days: 30,
+  auto_start_run: true, studio_review: true, review_retries: 3, photo_retention_days: 30,
 };
 
 export const SettingsSchema = z.object({

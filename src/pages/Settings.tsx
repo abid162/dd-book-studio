@@ -12,7 +12,7 @@ interface S {
   build: {
     templates: { boy: string; girl: string; girl_hijab: string };
     candidates: number; rounds: number; min_score: number; probe_pages: number[];
-    auto_start_run: boolean; buyer_confirm: boolean; buyer_retries: number; photo_retention_days: number;
+    auto_start_run: boolean; studio_review: boolean; review_retries: number; photo_retention_days: number;
   };
 }
 
@@ -75,14 +75,14 @@ export default function Settings() {
           ))}
         </div>
         <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {([["candidates", "Candidates per try"], ["rounds", "Rounds"], ["min_score", "Pass score (0-10)"], ["buyer_retries", "Buyer retries"], ["photo_retention_days", "Delete photos after (days)"]] as const).map(([k, label]) => (
+          {([["candidates", "Candidates per try"], ["rounds", "Rounds"], ["min_score", "Pass score (0-10)"], ["review_retries", "Review retries"], ["photo_retention_days", "Delete photos after (days)"]] as const).map(([k, label]) => (
             <div key={k}><label className="label" htmlFor={`b-${k}`}>{label}</label><input id={`b-${k}`} type="number" min={0} className="input num" value={s.build[k]} onChange={(e) => setS({ ...s, build: { ...s.build, [k]: num(e.target.value) } })} /></div>
           ))}
           <div><label className="label" htmlFor="b-probe">Test pages</label><input id="b-probe" className="input num" value={s.build.probe_pages.join(", ")} onChange={(e) => setS({ ...s, build: { ...s.build, probe_pages: e.target.value.split(/[ ,]+/).filter(Boolean).map(Number).filter((n) => !Number.isNaN(n)) } })} /></div>
         </div>
         <div className="mt-4 flex flex-wrap gap-6 text-[14px]">
           <label className="inline-flex items-center gap-2"><input type="checkbox" checked={s.build.auto_start_run} onChange={(e) => setS({ ...s, build: { ...s.build, auto_start_run: e.target.checked } })} />Start the book automatically</label>
-          <label className="inline-flex items-center gap-2"><input type="checkbox" checked={s.build.buyer_confirm} onChange={(e) => setS({ ...s, build: { ...s.build, buyer_confirm: e.target.checked } })} />Buyer confirms the character first</label>
+          <label className="inline-flex items-center gap-2"><input type="checkbox" checked={s.build.studio_review} onChange={(e) => setS({ ...s, build: { ...s.build, studio_review: e.target.checked } })} />I approve each character before the book starts</label>
         </div>
       </Section>
       <Section title="Prices" desc="USD per million tokens. Used to work out the cost shown on runs and pages.">

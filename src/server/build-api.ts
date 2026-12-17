@@ -7,7 +7,7 @@ import { decodeImage, isJpeg, isPng } from "./image";
 import { HttpError } from "./services";
 import { TEMPLATE_KINDS } from "./settings";
 import {
-  advanceBuild, buildPaths, buyerAction, createBuild, findBuildByOrder, getBuild, listBuilds, photoUploadPath, restartBuild, type Build,
+  advanceBuild, buildPaths, reviewAction, createBuild, findBuildByOrder, getBuild, listBuilds, photoUploadPath, restartBuild, type Build,
 } from "./character-build";
 
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
@@ -58,7 +58,7 @@ export async function buildAction(input: unknown) {
   const d = z.object({ id: z.string(), action: z.enum(["confirm", "retry", "restart"]), note: z.string().max(300).nullish() }).parse(input);
   try {
     if (d.action === "restart") return await restartBuild(d.id);
-    return await buyerAction(d.id, d.action, d.note);
+    return await reviewAction(d.id, d.action, d.note);
   } catch (err) {
     throw new HttpError(400, (err as Error).message);
   }
@@ -102,18 +102,15 @@ export async function createOrder(input: unknown) {
   return orderStatus(b);
 }
 
-/** What the shop may show the buyer: status, a reason if the photo was rejected, and preview images. */
+/** What the shop may show: status and a reason if the photo was rejected (then the buyer sends a new photo). */
 export async function orderStatus(b: Build) {
-  const preview = [b.portrait, b.ref_full, ...b.probes.map((p) => p.path)].filter((x): x is string => !!x);
-  const urls = preview.length ? await storage().signedUrls(preview, 3600) : {};
   return {
     order_ref: b.order_ref,
-    status: b.status,
+    // the studio's review is internal: the shop only sees "in progress"
+    status: b.status === "awaiting_review" ? "running" : b.status,
     step: b.step,
     needs_new_photo: b.status === "failed" && /^Photo not usable/.test(b.error ?? ""),
     message: b.status === "failed" ? b.error : null,
-    can_retry: b.status === "awaiting_buyer",
-    preview: preview.map((p) => urls[p]).filter(Boolean),
     run_id: b.run_id,
   };
 }

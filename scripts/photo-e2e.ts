@@ -72,6 +72,10 @@ async function until(id: string, ok: (b: NonNullable<Awaited<ReturnType<typeof c
   }
 }
 
+// studio review is on by default; the automatic path is tested first, review in section 4
+check("studio review is on by default", (await getSettings()).build.studio_review === true);
+{ const s0 = await getSettings(); await saveSettings({ ...s0, build: { ...s0.build, studio_review: false } }); }
+
 // ---- 1. missing template fails clearly
 {
   const b = await cb.createBuild({ name: "Sam", kind: "boy", photos: [await photo("sam")], source: "dashboard" });
@@ -131,21 +135,21 @@ let girlRun: string | null = null;
   check("the real photo only goes to portrait jobs", photoUsed.length > 0 && photoUsed.every((j) => /_portrait_r\d+_v\d+$/.test(j.job_name)), `${photoUsed.length} jobs`);
 }
 
-// ---- 4. hijab with buyer confirmation (+ one retry)
+// ---- 4. hijab with studio review (+ one retry)
 {
   const s = await getSettings();
-  await saveSettings({ ...s, build: { ...s.build, buyer_confirm: true, auto_start_run: false } });
+  await saveSettings({ ...s, build: { ...s.build, studio_review: true, auto_start_run: false } });
   const b = await cb.createBuild({ name: "Maryam", kind: "girl_hijab", photos: [await photo("maryam")], source: "dashboard" });
   let r = await until(b.id, (x) => x.status !== "running");
-  check("hijab build waits for the buyer", r.status === "awaiting_buyer" && !!r.ref_full && !r.character_id, r.status);
+  check("hijab build waits for the studio's approval", r.status === "awaiting_review" && !!r.ref_full && !r.character_id, r.status);
   check("hijab build measures no hair and keeps it out of the prompts", r.measured.hair === null && !/Hair exactly/.test(r.log.map((l) => l.message).join("\n")));
-  await cb.buyerAction(b.id, "retry", "her eyes are a bit bigger");
+  await cb.reviewAction(b.id, "retry", "her eyes are a bit bigger");
   r = await until(b.id, (x) => x.status !== "running");
-  check("a buyer retry rebuilds with the buyer's note", r.status === "awaiting_buyer" && r.buyer_retries === 1 && r.log.some((l) => /The parent says: her eyes are a bit bigger/.test(l.message)));
-  await cb.buyerAction(b.id, "confirm");
+  check("a studio retry rebuilds with the studio's note", r.status === "awaiting_review" && r.review_retries === 1 && r.log.some((l) => /The art director says: her eyes are a bit bigger/.test(l.message)));
+  await cb.reviewAction(b.id, "confirm");
   r = await until(b.id, (x) => x.status !== "running");
-  check("confirmed hijab build saves the character, no auto run", r.status === "done" && !!r.character_id && !r.run_id, r.status);
-  await saveSettings({ ...s, build: { ...s.build, buyer_confirm: false, auto_start_run: true } });
+  check("approved hijab build saves the character, no auto run", r.status === "done" && !!r.character_id && !r.run_id, r.status);
+  await saveSettings({ ...s, build: { ...s.build, studio_review: false, auto_start_run: true } });
 }
 
 // ---- 5. shop order API
@@ -163,8 +167,8 @@ let girlRun: string | null = null;
   const b = (await cb.findBuildByOrder("SHOP-1001"))!;
   await until(b.id, (x) => x.status !== "running");
   const st = await fn(new Request("http://x/?ref=SHOP-1001", { headers: { "x-dd-order-secret": "order-secret-123" } }));
-  const sj = await st.json() as { status: string; preview: string[]; run_id: string | null };
-  check("order status shows previews and the run", st.status === 200 && sj.status === "done" && sj.preview.length >= 2 && !!sj.run_id, JSON.stringify({ status: sj.status, previews: sj.preview.length }));
+  const sj = await st.json() as { status: string; run_id: string | null; preview?: unknown };
+  check("order status shows the run and no character previews", st.status === 200 && sj.status === "done" && !!sj.run_id && sj.preview === undefined, JSON.stringify(sj));
   const dash = (await import("../netlify/functions/builds")).default;
   const unauth = await dash(new Request("http://x/.netlify/functions/builds"));
   check("dashboard builds API needs the login cookie", unauth.status === 401);

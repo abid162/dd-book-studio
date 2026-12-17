@@ -12,7 +12,8 @@
  *   body     image model: template full body + chosen portrait -> new head on the template; code
  *            pastes the template back outside the head zone (headswap.ts), so the outfit is exact.
  *   probe    two pages (generate step only) to check the likeness holds at other angles.
- *   confirm  optional: the buyer confirms or asks for a retry with a note.
+ *   confirm  while the flow is being proven: the studio approves the character or asks for another
+ *            try with a note (settings.build.studio_review). The buyer has no say.
  *   store    the character is saved (dd-store job), then the book run starts automatically.
  *
  * The real photo is used only in analyze and portrait. Page renders only ever see the stylised
@@ -34,7 +35,7 @@ import type { Character, Job } from "./types";
 
 export const BUILD_STEPS = ["analyze", "template", "portrait", "review_portrait", "body", "review_body", "probe", "review_probe", "confirm", "store", "review_store", "done", "failed"] as const;
 export type BuildStep = (typeof BUILD_STEPS)[number];
-export type BuildStatus = "running" | "awaiting_buyer" | "done" | "failed";
+export type BuildStatus = "running" | "awaiting_review" | "done" | "failed";
 
 export interface Scores { likeness: number; style: number; quality: number }
 export interface Candidate {
@@ -75,8 +76,8 @@ export interface Build {
   photo_free: boolean;
   history: string[];
   fix: string;
-  buyer_note: string | null;
-  buyer_retries: number;
+  review_note: string | null;
+  review_retries: number;
   portraits: Candidate[];
   portrait: string | null;
   portrait_scores: Scores | null;
@@ -156,7 +157,7 @@ export async function createBuild(d: NewBuild): Promise<Build> {
     id: randomUUID(), created_at: now(), updated_at: now(), finished_at: null,
     status: "running", step: "analyze", kind: d.kind, name: d.name.trim(), source: d.source, order_ref: d.order_ref ?? null,
     photos: d.photos, photos_deleted: false, template: null, analysis: null, measured: { skin: null, hair: null }, description: "",
-    round: 1, body_tries: 0, probe_rounds: 0, photo_free: false, history: [], fix: "", buyer_note: null, buyer_retries: 0,
+    round: 1, body_tries: 0, probe_rounds: 0, photo_free: false, history: [], fix: "", review_note: null, review_retries: 0,
     portraits: [], portrait: null, portrait_scores: null, bodies: [], ref_full: null, ref_outfit: null, body_scores: null, probes: [],
     flags: [], slug: null, character_id: null, run_id: null, store_job: null, error: null, cost_usd: 0, log: [],
   };
@@ -223,7 +224,7 @@ async function step(b: Build, s: Settings): Promise<boolean> {
     case "probe": return enqueueProbes(b, cfg);
     case "review_probe": return reviewProbes(b, s);
     case "confirm":
-      if (cfg.buyer_confirm) { b.status = "awaiting_buyer"; note(b, "Waiting for the buyer to confirm the character."); return false; }
+      if (cfg.studio_review) { b.status = "awaiting_review"; note(b, "Waiting for the studio to approve the character."); return false; }
       b.step = "store";
       return true;
     case "store": return storeCharacter(b);
@@ -363,7 +364,7 @@ function portraitBody(b: Build) {
     p = p.replace(/^Image 1 is a photo of a real child\. Image 2 is/, "Image 1 is").replace(/image 2/g, "image 1").replace(/from image 1/g, "described here").replace(/as in the photo/g, "as described");
   }
   if (b.fix) p = `${p} Also: ${b.fix}`;
-  if (b.buyer_note) p = `${p} The parent says: ${b.buyer_note}`;
+  if (b.review_note) p = `${p} The art director says: ${b.review_note}`;
   return { size: "1024x1024", input_paths: b.photo_free ? [b.template!.full] : [b.photos[0], b.template!.full], prompt: p };
 }
 
@@ -556,21 +557,21 @@ async function reviewProbes(b: Build, s: Settings): Promise<boolean> {
   return true;
 }
 
-// ---------------------------------------------------------------- buyer
-export async function buyerAction(id: string, action: "confirm" | "retry", noteText?: string | null): Promise<Build> {
+// ---------------------------------------------------------------- studio review
+export async function reviewAction(id: string, action: "confirm" | "retry", noteText?: string | null): Promise<Build> {
   const b = await getBuild(id);
   if (!b) throw new Error("build not found");
-  if (b.status !== "awaiting_buyer" || b.step !== "confirm") throw new Error("This character is not waiting for confirmation.");
+  if (b.status !== "awaiting_review" || b.step !== "confirm") throw new Error("This character is not waiting for approval.");
   const s = await getSettings();
   if (action === "confirm") {
-    note(b, "The buyer confirmed the character.");
+    note(b, "The studio approved the character.");
     b.step = "store";
   } else {
-    if (b.buyer_retries >= s.build.buyer_retries) throw new Error("No retries left for this order.");
-    b.buyer_retries++;
-    b.buyer_note = (noteText ?? "").trim().slice(0, 300) || null;
+    if (b.review_retries >= s.build.review_retries) throw new Error("No retries left for this character (Settings: review retries).");
+    b.review_retries++;
+    b.review_note = (noteText ?? "").trim().slice(0, 300) || null;
     b.round = 1; b.probe_rounds = 0; b.fix = "";
-    note(b, `The buyer asked for another try (${b.buyer_retries}/${s.build.buyer_retries})${b.buyer_note ? `: ${b.buyer_note}` : ""}.`);
+    note(b, `The studio asked for another try (${b.review_retries}/${s.build.review_retries})${b.review_note ? `: ${b.review_note}` : ""}.`);
     b.step = "portrait";
   }
   b.status = "running";
@@ -663,7 +664,7 @@ async function judge(b: Build, s: Settings, candidates: string[], context: Array
       `Character being built: ${KIND_LABEL[b.kind]}. ${b.description}`,
       b.measured.skin ? `Skin tone measured from the photo: ${b.measured.skin}.${b.measured.hair ? ` Hair colour measured: ${b.measured.hair}.` : ""}` : "",
       b.history.length ? `Earlier tries failed for these reasons (they must not come back):\n${b.history.slice(-8).map((h) => `- ${h}`).join("\n")}` : "",
-      b.buyer_note ? `The parent asked: ${b.buyer_note}` : "",
+      b.review_note ? `The art director asked: ${b.review_note}` : "",
       text,
       `Score all ${candidates.length} candidates. Pass bar: ${s.build.min_score}/10 on each score.`,
     ].filter(Boolean).join("\n\n"),

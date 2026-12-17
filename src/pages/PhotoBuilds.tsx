@@ -15,7 +15,7 @@ const KIND_HINT: Record<Kind, string> = {
 const STEP_LABEL: Record<string, string> = {
   analyze: "Checking photo", template: "Loading template", portrait: "Drawing portraits", review_portrait: "Drawing portraits",
   body: "Fitting the outfit", review_body: "Fitting the outfit", probe: "Test pages", review_probe: "Test pages",
-  confirm: "Buyer confirmation", store: "Saving character", review_store: "Saving character", done: "Done", failed: "Failed",
+  confirm: "Waiting for your approval", store: "Saving character", review_store: "Saving character", done: "Done", failed: "Failed",
 };
 
 interface Entry { id: string; name: string; kind: Kind; status: string; step: string; order_ref: string | null; created_at: string; finished_at: string | null }
@@ -26,7 +26,7 @@ interface Build extends Entry {
   round: number; portraits: Candidate[]; portrait: string | null; portrait_scores: Scores | null; bodies: Candidate[];
   ref_full: string | null; ref_outfit: string | null; body_scores: Scores | null; probes: Candidate[]; flags: string[];
   character_id: string | null; run_id: string | null; error: string | null; cost_usd: number; log: Array<{ at: string; message: string }>;
-  template: { slug: string; full: string } | null; buyer_retries: number;
+  template: { slug: string; full: string } | null; review_retries: number;
 }
 
 export default function PhotoBuilds() {
@@ -53,7 +53,7 @@ export default function PhotoBuilds() {
                 <p className="mt-0.5 text-[12px] text-ink-400">{b.order_ref ? `Order ${b.order_ref} · ` : ""}{age(b.created_at)} ago</p>
               </div>
               <span className="hidden text-[13px] text-ink-300 sm:inline">{STEP_LABEL[b.step] ?? b.step}</span>
-              <Badge value={b.status === "awaiting_buyer" ? "needs_human" : b.status} />
+              <Badge value={b.status === "awaiting_review" ? "needs_human" : b.status} />
             </Link>
           ))}
         </div>
@@ -147,7 +147,7 @@ export function PhotoBuildDetail() {
         back={<Link to="/photo" className="inline-flex items-center gap-1 text-[13px] text-ink-300 hover:text-ink-50"><ArrowLeft className="size-4" aria-hidden="true" />Characters from photos</Link>}
         title={<>{b.name.toUpperCase()} <span className="font-normal text-ink-400">· {KIND_LABEL[b.kind]}</span></>}
         meta={<span>{STEP_LABEL[b.step] ?? b.step}{b.order_ref ? ` · Order ${b.order_ref}` : ""} · round {b.round} · {fmtUsd(b.cost_usd)} Claude</span>}
-        actions={<Badge value={b.status === "awaiting_buyer" ? "needs_human" : b.status} />}
+        actions={<Badge value={b.status === "awaiting_review" ? "needs_human" : b.status} />}
       />
       {b.error && <div className="mb-4 rounded-lg border border-bad/40 bg-bad/10 p-4 text-[14px] text-bad">{b.error}</div>}
       {b.flags.length > 0 && (
@@ -157,9 +157,9 @@ export function PhotoBuildDetail() {
       )}
       <ErrorBox error={act.error} />
       <div className="mb-6 flex flex-wrap gap-2">
-        {b.status === "awaiting_buyer" && <>
-          <button className="btn-primary" onClick={() => act.mutate("confirm")}>Looks like the child</button>
-          <input className="input max-w-sm" value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="Note for another try, e.g. her hair is longer" />
+        {b.status === "awaiting_review" && <>
+          <button className="btn-primary" onClick={() => act.mutate("confirm")}>Approve and start the book</button>
+          <input className="input max-w-sm" value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="What to change, e.g. her curls are tighter in the photo" />
           <button className="btn" onClick={() => act.mutate("retry")}>Try again</button>
         </>}
         {b.status === "failed" && !b.photos_deleted && <button className="btn" onClick={() => act.mutate("restart")}><RotateCcw className="size-4" aria-hidden="true" />Restart</button>}

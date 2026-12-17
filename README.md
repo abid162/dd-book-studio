@@ -128,15 +128,16 @@ runs unchanged:
    is the template's own pixels. The outfit reference is the template's file.
 5. **Test pages** (`probe_pages`, generate step only): the likeness must hold at other angles, otherwise
    the portrait is rebuilt once.
-6. Optional **buyer confirmation**, then the character is stored (dd-store) and the run starts.
+6. **Studio review** (`studio_review`, on for now): you approve the character or ask for another try
+   with a note, from the From photos page. The buyer has no say. Turn it off once the flow is trusted.
+   Then the character is stored (dd-store) and the run starts.
 
 The real photo is only sent to the analyze and portrait steps. If OpenAI refuses the photo, portraits are
 made from the likeness sheet alone and the build is flagged. Buyer photos are deleted
 `photo_retention_days` after the build finishes. Build state is JSON in `pipeline-runs/builds/` (no schema
 change). Dashboard: **From photos**. Shop: `POST /.netlify/functions/orders` with header
 `X-DD-Order-Secret` and `{ order_ref, child_name, kind, photos: [base64], consent: true }`; `GET ?ref=`
-returns status and preview images; `POST { action: "confirm" | "retry", order_ref, note }` for buyer
-confirmation. Test: `npm run mock:photo`.
+returns the status (and whether a new photo is needed). Test: `npm run mock:photo`.
 
 ## Files
 
