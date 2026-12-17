@@ -153,6 +153,8 @@ export function PhotoBuildDetail() {
     },
   });
   const busy = act.isPending;
+  const settingsQ = useQuery({ queryKey: ["settings"], queryFn: () => api<{ settings: { build: { auto_start_run: boolean } } }>("settings") });
+  const autoStart = settingsQ.data?.settings.build.auto_start_run ?? true;
   if (q.isLoading) return <Skeleton className="h-96" />;
   if (!q.data) return <ErrorBox error={q.error} />;
   const { build: b, urls } = q.data;
@@ -184,7 +186,7 @@ export function PhotoBuildDetail() {
       <ErrorBox error={act.error} />
       <div className="mb-6 flex flex-wrap gap-2">
         {b.status === "awaiting_review" && <>
-          <button className="btn-primary" disabled={busy} onClick={() => act.mutate("confirm")}>{busy && act.variables === "confirm" ? "Approving…" : b.source === "template" ? "Approve and save the template" : "Approve and start the book"}</button>
+          <button className="btn-primary" disabled={busy} onClick={() => act.mutate("confirm")}>{busy && act.variables === "confirm" ? "Approving…" : b.source === "template" ? "Approve and save the template" : autoStart ? "Approve and start the book" : "Approve and save to Characters"}</button>
           <input className="input max-w-sm" value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="What to change, e.g. her curls are tighter in the photo" />
           <button className="btn" disabled={busy} onClick={() => act.mutate("retry")}>{busy && act.variables === "retry" ? "Starting…" : "Try again"}</button>
         </>}
