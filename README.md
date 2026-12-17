@@ -110,6 +110,35 @@ re-prompts once if no valid tool call comes back. Outputs are validated with zod
 results are always structured. Calls use adaptive thinking (the default), `output_config.effort`
 from Settings (default `medium`) and server-side refusal fallbacks (`fallbacks: "default"`).
 
+### Characters from a photo (e-orders)
+
+A buyer uploads a photo of their child and picks **Boy**, **Girl** or **Girl with hijab** (never guessed
+from the photo). `src/server/character-build.ts` turns it into a normal character, so the page pipeline
+runs unchanged:
+
+1. **Photo check** (Claude `analyze_photo`): exactly one child, face clearly visible. A bad photo stops
+   here with a message for the buyer. Claude writes a head-only likeness sheet; skin and hair colours are
+   **measured from the photo pixels** in code.
+2. **Template**: the locked outfit template for the kind (Settings, default slugs `boy`, `zainab`,
+   `zainab-hijab`). Claude locates its head zone once (`locate_head`), cached in `pipeline-runs/templates/`.
+3. **Portrait** (dd-generate, N candidates): photo + template -> head-and-shoulders in the book's style.
+   Claude scores likeness / style / quality (`judge_character`) and retries with fixes.
+4. **Body** (dd-generate): template full body + portrait. `headswap.ts` aligns the render to the template
+   and pastes the template back outside the head zone (plus recoloured hands and long hair), so the outfit
+   is the template's own pixels. The outfit reference is the template's file.
+5. **Test pages** (`probe_pages`, generate step only): the likeness must hold at other angles, otherwise
+   the portrait is rebuilt once.
+6. **Studio review** (`studio_review`, on for now): you approve the character or ask for another try
+   with a note, from the From photos page. The buyer has no say. Turn it off once the flow is trusted.
+   Then the character is stored (dd-store) and the run starts.
+
+The real photo is only sent to the analyze and portrait steps. If OpenAI refuses the photo, portraits are
+made from the likeness sheet alone and the build is flagged. Buyer photos are deleted
+`photo_retention_days` after the build finishes. Build state is JSON in `pipeline-runs/builds/` (no schema
+change). Dashboard: **From photos**. Shop: `POST /.netlify/functions/orders` with header
+`X-DD-Order-Secret` and `{ order_ref, child_name, kind, photos: [base64], consent: true }`; `GET ?ref=`
+returns the status (and whether a new photo is needed). Test: `npm run mock:photo`.
+
 ## Files
 
 ```

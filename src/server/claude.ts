@@ -23,7 +23,43 @@ import { getSettings } from "./settings";
 import { SYSTEM_PROMPT } from "./prompts";
 
 // ---------------------------------------------------------------- tools
+const BoxZ = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), w: z.number().min(0).max(1), h: z.number().min(0).max(1) });
+const BOX_JSON = {
+  type: "object", additionalProperties: false, required: ["x", "y", "w", "h"],
+  properties: { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } },
+};
+
 export const TOOL_OUTPUTS = {
+  analyze_photo: z.object({
+    usable: z.boolean(),
+    problems: z.array(z.string()),
+    children_in_photo: z.number().int().min(0),
+    apparent_age: z.number().min(0).max(99),
+    face_box: BoxZ,
+    skin_box: BoxZ,
+    hair_box: BoxZ.nullable(),
+    wears_hijab: z.boolean(),
+    hair: z.string(),
+    eyes: z.string(),
+    face: z.string(),
+    details: z.array(z.string()),
+  }),
+  locate_head: z.object({
+    zone: z.object({ cx: z.number().min(0).max(1), cy: z.number().min(0).max(1), rx: z.number().min(0.01).max(0.6), ry: z.number().min(0.01).max(0.6) }),
+    skin_box: BoxZ,
+    hair_box: BoxZ.nullable(),
+  }),
+  judge_character: z.object({
+    candidates: z.array(z.object({
+      index: z.number().int().min(1),
+      likeness: z.number().min(0).max(10),
+      style: z.number().min(0).max(10),
+      quality: z.number().min(0).max(10),
+      problems: z.array(z.string()),
+    })).min(1),
+    best: z.number().int().min(1),
+    fix: z.string(),
+  }),
   write_generate_prompt: z.object({ prompt: z.string().min(1), must_keep: z.array(z.string()).default([]) }),
   review_image: z.object({
     verdict: z.enum(["accept", "reject"]),
@@ -43,6 +79,47 @@ export type ToolName = keyof typeof TOOL_OUTPUTS;
 export type ToolOutput<T extends ToolName> = z.infer<(typeof TOOL_OUTPUTS)[T]>;
 
 const TOOL_DEFS: Record<ToolName, { description: string; input_schema: Record<string, unknown> }> = {
+  analyze_photo: {
+    description: "Check a buyer's photo of their child and describe the child's face for a book illustrator. usable=false if there is not exactly one child, the face is not clearly visible (too small, blurred, turned away, covered by sunglasses, a mask or a filter), or the person is clearly not a child; problems are short sentences for the buyer. Boxes are normalised 0..1 (x, y = top-left): face_box around the face, skin_box a patch of plain cheek or forehead skin (no hair, eyes or shadow), hair_box a patch of plain hair (null if the hair is covered). Describe ONLY the head: hair (colour, texture straight/wavy/curly/coily, length, style, parting, fringe), eyes (colour, shape), face (shape, eyebrows, cheeks, nose, smile), details (freckles, dimples, glasses, gap tooth, birthmark...). Never describe the body or clothes.",
+    input_schema: {
+      type: "object", additionalProperties: false,
+      required: ["usable", "problems", "children_in_photo", "apparent_age", "face_box", "skin_box", "hair_box", "wears_hijab", "hair", "eyes", "face", "details"],
+      properties: {
+        usable: { type: "boolean" }, problems: { type: "array", items: { type: "string" } },
+        children_in_photo: { type: "integer" }, apparent_age: { type: "number" },
+        face_box: BOX_JSON, skin_box: BOX_JSON, hair_box: { anyOf: [BOX_JSON, { type: "null" }] },
+        wears_hijab: { type: "boolean" }, hair: { type: "string" }, eyes: { type: "string" }, face: { type: "string" },
+        details: { type: "array", items: { type: "string" } },
+      },
+    },
+  },
+  locate_head: {
+    description: "On a full-body character image, return the ellipse (normalised 0..1, centre cx, cy and radii rx, ry as a share of the image width and height) that covers the area a head swap may change, skin_box: a patch of plain face skin, and hair_box: a patch of plain hair (null if the hair is covered). For a character with visible hair, the ellipse covers the whole head, all of the hair (buns, curls) and the neck down to the collar, with a small margin, and nothing of the outfit below the collar. For a character in a hijab, it covers only the face opening inside the hijab, not the hijab.",
+    input_schema: {
+      type: "object", additionalProperties: false, required: ["zone", "skin_box", "hair_box"],
+      properties: {
+        zone: { type: "object", additionalProperties: false, required: ["cx", "cy", "rx", "ry"], properties: { cx: { type: "number" }, cy: { type: "number" }, rx: { type: "number" }, ry: { type: "number" } } },
+        skin_box: BOX_JSON,
+        hair_box: { anyOf: [BOX_JSON, { type: "null" }] },
+      },
+    },
+  },
+  judge_character: {
+    description: "Score each numbered candidate 0-10 on likeness (would the parent recognise their child from the photo: hair colour, texture and style, skin tone, eye colour, face shape and identity details), style (looks rendered by the same 3D animation studio as the template, not a photo pasted on and not a different cartoon style; reads about 7 years old) and quality (eyes, teeth, ears, hairline, hands, no seam at the neck, no white fringe, head size in proportion to the body). List concrete problems. best = the index of the best candidate. fix = one short paragraph telling the image model what to change next time (empty if nothing).",
+    input_schema: {
+      type: "object", additionalProperties: false, required: ["candidates", "best", "fix"],
+      properties: {
+        candidates: {
+          type: "array",
+          items: {
+            type: "object", additionalProperties: false, required: ["index", "likeness", "style", "quality", "problems"],
+            properties: { index: { type: "integer" }, likeness: { type: "number" }, style: { type: "number" }, quality: { type: "number" }, problems: { type: "array", items: { type: "string" } } },
+          },
+        },
+        best: { type: "integer" }, fix: { type: "string" },
+      },
+    },
+  },
   write_generate_prompt: {
     description: "Return the pose detail sentence that will be inserted into the image-generation prompt template (the {{pose_detail}} slot). State pose, gaze direction, hands, feet and crop explicitly, and name every object the child holds or touches. Also return must_keep: a checklist of every element of the original page that belongs to the child's layer and must survive the swap (held objects such as a balloon and its string, props, other characters in the layer, their logos), each as a short phrase with its position.",
     input_schema: {

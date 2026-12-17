@@ -4,12 +4,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./lib/api";
 import Login from "./pages/Login";
 import Characters from "./pages/Characters";
+import PhotoBuilds, { PhotoBuildDetail } from "./pages/PhotoBuilds";
 import Runs from "./pages/Runs";
 import RunDetail from "./pages/RunDetail";
 import Compare from "./pages/Compare";
 import Settings from "./pages/Settings";
 import { Logo } from "./components/ui";
-import { BookOpen, Columns2, LogOut, SlidersHorizontal, Users } from "lucide-react";
+import { BookOpen, Camera, Columns2, LogOut, SlidersHorizontal, Users } from "lucide-react";
 
 export interface AuthInfo { authed: boolean; mock?: boolean; claude_mock?: boolean }
 
@@ -40,6 +41,7 @@ export default function App() {
   const nav = [
     { to: "/runs", label: "Runs", icon: BookOpen },
     { to: "/characters", label: "Characters", icon: Users },
+    { to: "/photo", label: "From photos", icon: Camera },
     { to: "/compare", label: "Compare", icon: Columns2 },
     { to: "/settings", label: "Settings", icon: SlidersHorizontal },
   ];
@@ -79,6 +81,8 @@ export default function App() {
           <Route path="/runs" element={<Runs />} />
           <Route path="/runs/:id" element={<RunDetail mock={!!auth.data.mock} />} />
           <Route path="/characters" element={<Characters />} />
+          <Route path="/photo" element={<PhotoBuilds />} />
+          <Route path="/photo/:id" element={<PhotoBuildDetail />} />
           <Route path="/compare" element={<Compare />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/runs" replace />} />

@@ -254,7 +254,7 @@ export function _align(comp: Grey, fin: Grey, exclude: Mask, W: number, H: numbe
 
 // ---------------------------------------------------------------- masks
 
-function or(a: Mask, b: Mask): Mask {
+export function or(a: Mask, b: Mask): Mask {
   const o: Mask = new Uint8Array(a.length);
   for (let i = 0; i < a.length; i++) o[i] = a[i] | b[i];
   return o;
@@ -288,11 +288,11 @@ function morph(m: Mask, W: number, H: number, r: number, isMax: boolean): Mask {
   }
   return out;
 }
-const dilate = (m: Mask, W: number, H: number, r: number) => morph(m, W, H, r, true);
-const erode = (m: Mask, W: number, H: number, r: number) => morph(m, W, H, r, false);
+export const dilate = (m: Mask, W: number, H: number, r: number) => morph(m, W, H, r, true);
+export const erode = (m: Mask, W: number, H: number, r: number) => morph(m, W, H, r, false);
 
 /** Box blur of a 0/1 mask into 0..1 weights (separable, radius r). */
-function blur01(m: Mask, W: number, H: number, r: number): Float32Array {
+export function blur01(m: Mask, W: number, H: number, r: number): Float32Array {
   const src = Float32Array.from(m);
   if (r <= 0) return src;
   const tmp = new Float32Array(m.length), out = new Float32Array(m.length);

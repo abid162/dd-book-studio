@@ -18,9 +18,11 @@ import advanceBackground from "../netlify/functions/advance-background";
 import assembleBackground from "../netlify/functions/assemble-background";
 import authCheck from "../netlify/functions/auth-check";
 import authLogin from "../netlify/functions/auth-login";
+import builds from "../netlify/functions/builds";
 import characters from "../netlify/functions/characters";
 import mockFile from "../netlify/functions/mock-file";
 import mockTick from "../netlify/functions/mock-tick";
+import orders from "../netlify/functions/orders";
 import pageAction from "../netlify/functions/page-action";
 import runs from "../netlify/functions/runs";
 import settings from "../netlify/functions/settings";
@@ -41,7 +43,9 @@ const HANDLERS: Record<string, Handler> = {
   "assemble-background": assembleBackground,
   "auth-check": authCheck,
   "auth-login": authLogin,
+  builds,
   characters,
+  orders,
   "page-action": pageAction,
   runs,
   settings,
