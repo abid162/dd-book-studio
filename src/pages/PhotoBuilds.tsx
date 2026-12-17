@@ -146,8 +146,13 @@ export function PhotoBuildDetail() {
   const [noteText, setNoteText] = useState("");
   const act = useMutation({
     mutationFn: (action: "confirm" | "retry" | "restart") => api("builds", { json: { id, action, note: noteText || null } }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["build", id] }),
+    // show the new state at once (the server answers with the updated build), then refetch the signed URLs
+    onSuccess: (r: { build: Build }) => {
+      qc.setQueryData(["build", id], (old: { build: Build; urls: Record<string, string> } | undefined) => (old ? { ...old, build: r.build } : old));
+      qc.invalidateQueries({ queryKey: ["build", id] });
+    },
   });
+  const busy = act.isPending;
   if (q.isLoading) return <Skeleton className="h-96" />;
   if (!q.data) return <ErrorBox error={q.error} />;
   const { build: b, urls } = q.data;
@@ -179,13 +184,16 @@ export function PhotoBuildDetail() {
       <ErrorBox error={act.error} />
       <div className="mb-6 flex flex-wrap gap-2">
         {b.status === "awaiting_review" && <>
-          <button className="btn-primary" onClick={() => act.mutate("confirm")}>{b.source === "template" ? "Approve and save the template" : "Approve and start the book"}</button>
+          <button className="btn-primary" disabled={busy} onClick={() => act.mutate("confirm")}>{busy && act.variables === "confirm" ? "Approving…" : b.source === "template" ? "Approve and save the template" : "Approve and start the book"}</button>
           <input className="input max-w-sm" value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="What to change, e.g. her curls are tighter in the photo" />
-          <button className="btn" onClick={() => act.mutate("retry")}>Try again</button>
+          <button className="btn" disabled={busy} onClick={() => act.mutate("retry")}>{busy && act.variables === "retry" ? "Starting…" : "Try again"}</button>
         </>}
         {b.status === "failed" && /Template character "/.test(b.error ?? "") && <MakeBoyTemplate />}
-        {b.status === "failed" && !b.photos_deleted && <button className="btn" onClick={() => act.mutate("restart")}><RotateCcw className="size-4" aria-hidden="true" />Restart</button>}
+        {b.status === "failed" && !b.photos_deleted && <button className="btn" disabled={busy} onClick={() => act.mutate("restart")}><RotateCcw className="size-4" aria-hidden="true" />Restart</button>}
         {b.run_id && <Link className="btn" to={`/runs/${b.run_id}`}>Open the book run</Link>}
+        {b.status === "running" && (b.step === "store" || b.step === "review_store") && (
+          <p className="self-center text-[13px] text-ink-300">Approved. n8n (dd-store) is copying the two images into the characters folder; this page updates by itself, usually within a minute or two.</p>
+        )}
       </div>
 
       <section className="card mb-6 p-5">
