@@ -61,6 +61,10 @@ async function photo(tag: string) {
   await storage().upload(p, encodeJpeg(img, 92), "image/jpeg");
   return p;
 }
+/** Book runs started by finished builds share the n8n queue; pause them so the next build isn't slowed. */
+async function pauseRuns() {
+  for (const run of await db().listRuns()) if (run.status === "running") await db().updateRun(run.id, { status: "paused" });
+}
 async function until(id: string, ok: (b: NonNullable<Awaited<ReturnType<typeof cb.getBuild>>>) => boolean, maxMs = 90_000) {
   const t0 = Date.now();
   for (;;) {
@@ -77,15 +81,36 @@ check("studio review is on by default", (await getSettings()).build.studio_revie
 { const s0 = await getSettings(); await saveSettings({ ...s0, build: { ...s0.build, studio_review: false } }); }
 
 // ---- 1. missing template fails clearly
+let samId = "";
 {
   const b = await cb.createBuild({ name: "Sam", kind: "boy", photos: [await photo("sam")], source: "dashboard" });
+  samId = b.id;
   const r = await until(b.id, (x) => x.status !== "running");
   check("missing template fails with a setup message", r.status === "failed" && /Template character "boy"/.test(r.error ?? ""), r.error ?? r.status);
 }
 
-await addTemplate("boy", "he", [70, 110, 160]);
 await addTemplate("zainab", "she", [40, 70, 150]);
 await addTemplate("zainab-hijab", "she", [40, 70, 150]);
+
+// ---- 1b. the boy template is made from the book's own boy, and waits for the studio's approval
+{
+  const t = await cb.createTemplateBuild("boy");
+  let r = await until(t.id, (x) => x.status !== "running");
+  const jobs = (await db().listJobsByStatus(["queued", "sent", "running", "done", "error"])).filter((j) => j.job_name.startsWith(`cb${t.id.slice(0, 6)}_tplfull`));
+  const usesBook = jobs.every((j) => ((j.payload as { input_paths: string[] }).input_paths[0] ?? "").endsWith("page-06/gen_input.png"));
+  check("boy template is drawn from the book boy and waits for approval", r.status === "awaiting_review" && !!r.ref_full && !!r.ref_outfit && usesBook && !r.character_id, `${r.status} ${r.error ?? ""}`);
+  await cb.reviewAction(t.id, "confirm");
+  r = await until(t.id, (x) => x.status !== "running");
+  const boy = await db().getCharacterBySlug("boy");
+  check("approved template is saved as character \"boy\" without starting a book", r.status === "done" && !!boy && !r.run_id && (await storage().exists(boy!.ref_full_path)), r.status);
+  let dup = "";
+  try { await cb.createTemplateBuild("boy"); } catch (e) { dup = (e as Error).message; }
+  check("the boy template cannot be made twice", /already exists/.test(dup), dup);
+  await cb.restartBuild(samId);
+  const sam = await until(samId, (x) => x.status !== "running");
+  check("the failed boy build finishes after a restart", sam.status === "done" && !!sam.character_id, `${sam.status} ${sam.error ?? ""}`);
+  await pauseRuns();
+}
 
 // ---- 2. bad photo
 {
@@ -130,6 +155,7 @@ let girlRun: string | null = null;
   check("probe pages were rendered before the run", r.probes.length === 2 && r.probes.every((p) => !!p.path || !!p.error));
   const run = await db().getRun(r.run_id!);
   check("the run uses the new character", run?.character_id === r.character_id && run?.status === "running");
+  await pauseRuns();
   const genJobs = (await db().listJobsByStatus(["queued", "sent", "running", "done", "error"])).filter((j) => j.job_name.startsWith(`cb${r.id.slice(0, 6)}_`));
   const photoUsed = genJobs.filter((j) => ((j.payload as { input_paths: string[] }).input_paths ?? []).some((p) => p.startsWith("pipeline-runs/builds/uploads/")));
   check("the real photo only goes to portrait jobs", photoUsed.length > 0 && photoUsed.every((j) => /_portrait_r\d+_v\d+$/.test(j.job_name)), `${photoUsed.length} jobs`);
@@ -141,7 +167,7 @@ let girlRun: string | null = null;
   await saveSettings({ ...s, build: { ...s.build, studio_review: true, auto_start_run: false } });
   const b = await cb.createBuild({ name: "Maryam", kind: "girl_hijab", photos: [await photo("maryam")], source: "dashboard" });
   let r = await until(b.id, (x) => x.status !== "running");
-  check("hijab build waits for the studio's approval", r.status === "awaiting_review" && !!r.ref_full && !r.character_id, r.status);
+  check("hijab build waits for the studio's approval", r.status === "awaiting_review" && !!r.ref_full && !r.character_id, `${r.status} ${r.step} ${r.log.slice(-4).map((l) => l.message.slice(0, 160)).join(" | ")}`);
   check("hijab build measures no hair and keeps it out of the prompts", r.measured.hair === null && !/Hair exactly/.test(r.log.map((l) => l.message).join("\n")));
   await cb.reviewAction(b.id, "retry", "her eyes are a bit bigger");
   r = await until(b.id, (x) => x.status !== "running");

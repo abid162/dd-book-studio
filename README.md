@@ -120,7 +120,9 @@ runs unchanged:
    here with a message for the buyer. Claude writes a head-only likeness sheet; skin and hair colours are
    **measured from the photo pixels** in code.
 2. **Template**: the locked outfit template for the kind (Settings, default slugs `boy`, `zainab`,
-   `zainab-hijab`). Claude locates its head zone once (`locate_head`), cached in `pipeline-runs/templates/`.
+   `zainab-hijab`). The boy has no ready-made template: **Make the boy template from the book** (From
+   photos page) draws the book's own boy from the page 6 layer, standing like the girl template, plus his
+   outfit reference, and saves it as `boy` once you approve it. Claude locates each template's head zone once (`locate_head`), cached in `pipeline-runs/templates/`.
 3. **Portrait** (dd-generate, N candidates): photo + template -> head-and-shoulders in the book's style.
    Claude scores likeness / style / quality (`judge_character`) and retries with fixes.
 4. **Body** (dd-generate): template full body + portrait. `headswap.ts` aligns the render to the template

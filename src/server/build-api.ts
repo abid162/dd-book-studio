@@ -7,7 +7,7 @@ import { PHOTO_FORMATS_LABEL, photoToPng, sniffPhoto } from "./photo-formats";
 import { HttpError } from "./services";
 import { TEMPLATE_KINDS } from "./settings";
 import {
-  advanceBuild, buildPaths, reviewAction, createBuild, findBuildByOrder, getBuild, listBuilds, photoUploadPath, restartBuild, type Build,
+  advanceBuild, buildPaths, reviewAction, createBuild, createTemplateBuild, findBuildByOrder, getBuild, listBuilds, photoUploadPath, restartBuild, type Build,
 } from "./character-build";
 
 /** Per photo, before conversion. Phones' full-size JPEG/HEIC files are 2-12 MB. */
@@ -59,6 +59,11 @@ export async function buildView(id: string) {
   if (!b) throw new HttpError(404, "Build not found");
   const urls = await storage().signedUrls(buildPaths(b), 3600);
   return { build: b, urls };
+}
+
+export async function makeTemplate(input: unknown) {
+  const d = z.object({ kind: Kind }).parse(input);
+  try { return await createTemplateBuild(d.kind); } catch (err) { throw new HttpError(400, (err as Error).message); }
 }
 
 export async function buildAction(input: unknown) {

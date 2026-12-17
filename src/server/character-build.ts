@@ -33,7 +33,7 @@ import { fill, generatePrompt } from "./prompts";
 import { PROMPTS } from "./generated/prompts";
 import type { Character, Job } from "./types";
 
-export const BUILD_STEPS = ["analyze", "template", "portrait", "review_portrait", "body", "review_body", "probe", "review_probe", "confirm", "store", "review_store", "done", "failed"] as const;
+export const BUILD_STEPS = ["tpl_full", "review_tpl_full", "tpl_outfit", "review_tpl_outfit", "analyze", "template", "portrait", "review_portrait", "body", "review_body", "probe", "review_probe", "confirm", "store", "review_store", "done", "failed"] as const;
 export type BuildStep = (typeof BUILD_STEPS)[number];
 export type BuildStatus = "running" | "awaiting_review" | "done" | "failed";
 
@@ -60,7 +60,8 @@ export interface Build {
   step: BuildStep;
   kind: TemplateKind;
   name: string;
-  source: "dashboard" | "order";
+  /** "template": builds a locked outfit template from the book itself (no photo). */
+  source: "dashboard" | "order" | "template";
   order_ref: string | null;
   photos: string[];
   photos_deleted: boolean;
@@ -153,9 +154,10 @@ function note(b: Build, message: string) {
 export interface NewBuild { name: string; kind: TemplateKind; photos: string[]; source: Build["source"]; order_ref?: string | null }
 
 export async function createBuild(d: NewBuild): Promise<Build> {
+  const tpl = d.source === "template";
   const b: Build = {
     id: randomUUID(), created_at: now(), updated_at: now(), finished_at: null,
-    status: "running", step: "analyze", kind: d.kind, name: d.name.trim(), source: d.source, order_ref: d.order_ref ?? null,
+    status: "running", step: tpl ? "tpl_full" : "analyze", kind: d.kind, name: d.name.trim(), source: d.source, order_ref: d.order_ref ?? null,
     photos: d.photos, photos_deleted: false, template: null, analysis: null, measured: { skin: null, hair: null }, description: "",
     round: 1, body_tries: 0, probe_rounds: 0, photo_free: false, history: [], fix: "", review_note: null, review_retries: 0,
     portraits: [], portrait: null, portrait_scores: null, bodies: [], ref_full: null, ref_outfit: null, body_scores: null, probes: [],
@@ -215,6 +217,10 @@ export async function advanceBuilds(): Promise<string[]> {
 async function step(b: Build, s: Settings): Promise<boolean> {
   const cfg = s.build;
   switch (b.step) {
+    case "tpl_full": return enqueueTemplateFull(b, s);
+    case "review_tpl_full": return reviewTemplateFull(b, s);
+    case "tpl_outfit": return enqueueTemplateOutfit(b);
+    case "review_tpl_outfit": return reviewTemplateOutfit(b, s);
     case "analyze": return analyze(b, s);
     case "template": return loadTemplate(b, s);
     case "portrait": return enqueuePortraits(b, cfg);
@@ -224,7 +230,7 @@ async function step(b: Build, s: Settings): Promise<boolean> {
     case "probe": return enqueueProbes(b, cfg);
     case "review_probe": return reviewProbes(b, s);
     case "confirm":
-      if (cfg.studio_review) { b.status = "awaiting_review"; note(b, "Waiting for the studio to approve the character."); return false; }
+      if (cfg.studio_review || b.source === "template") { b.status = "awaiting_review"; note(b, "Waiting for the studio to approve the character."); return false; }
       b.step = "store";
       return true;
     case "store": return storeCharacter(b);
@@ -571,8 +577,9 @@ export async function reviewAction(id: string, action: "confirm" | "retry", note
     b.review_retries++;
     b.review_note = (noteText ?? "").trim().slice(0, 300) || null;
     b.round = 1; b.probe_rounds = 0; b.fix = "";
+    if (b.source === "template") { b.body_tries = 0; b.history = []; }
     note(b, `The studio asked for another try (${b.review_retries}/${s.build.review_retries})${b.review_note ? `: ${b.review_note}` : ""}.`);
-    b.step = "portrait";
+    b.step = b.source === "template" ? "tpl_full" : "portrait";
   }
   b.status = "running";
   await save(b);
@@ -589,10 +596,94 @@ export async function restartBuild(id: string): Promise<Build> {
   b.status = "running";
   b.error = null;
   b.finished_at = null;
-  if (b.step === "failed") b.step = b.ref_full ? "probe" : b.portrait ? "body" : b.template ? "portrait" : b.analysis?.usable ? "template" : "analyze";
+  if (b.step === "failed" && b.source === "template") b.step = b.ref_full ? "tpl_outfit" : "tpl_full";
+  else if (b.step === "failed") b.step = b.ref_full ? "probe" : b.portrait ? "body" : b.template ? "portrait" : b.analysis?.usable ? "template" : "analyze";
   b.round = Math.min(b.round, 1); b.body_tries = 0; b.probe_rounds = 0;
   note(b, `Restarted at ${b.step}.`);
   await save(b);
+  void advanceBuild(b.id);
+  return b;
+}
+
+// ---------------------------------------------------------------- template from the book
+/** Book page whose layer shows the original boy standing full length. */
+export const TEMPLATE_SOURCE_PAGE = 6;
+export const BOOK_BOY_DESCRIPTION = "the original boy of the book: a 7 year old boy with curly brown hair, a denim jacket, cargo trousers and blue shoes";
+
+async function templateFullBody(b: Build, s: Settings) {
+  const pose = await db().getCharacterBySlug(s.build.templates.girl);
+  const pc = pageConfig(TEMPLATE_SOURCE_PAGE);
+  let prompt: string = PROMPTS.template_full;
+  if (b.fix) prompt = `${prompt} Also: ${b.fix}`;
+  if (b.review_note) prompt = `${prompt} The art director says: ${b.review_note}`;
+  return { size: "1024x1536", input_paths: [pc.gen_input, ...(pose ? [pose.ref_full_path] : [])], prompt };
+}
+
+async function enqueueTemplateFull(b: Build, s: Settings): Promise<boolean> {
+  if (!bookConfig().pages.some((p) => p.page === TEMPLATE_SOURCE_PAGE)) return fail(b, `Page ${TEMPLATE_SOURCE_PAGE} is not in config/pages.json.`, "setup");
+  b.description = BOOK_BOY_DESCRIPTION;
+  b.bodies = [];
+  const body = await templateFullBody(b, s);
+  for (let k = 1; k <= s.build.candidates; k++) b.bodies.push(await enqueueGen(b, `tplfull_r${b.round}`, body));
+  b.body_tries++;
+  b.step = "review_tpl_full";
+  return false;
+}
+
+async function reviewTemplateFull(b: Build, s: Settings): Promise<boolean> {
+  const body = await templateFullBody(b, s);
+  if ((await settle(b, b.bodies, s, () => enqueueGen(b, `tplfull_r${b.round}`, body))) === "waiting") return false;
+  const ok = b.bodies.filter((c) => c.path);
+  if (!ok.length) return fail(b, "Every template job failed in n8n; this is a service problem.", "service");
+  const pose = await db().getCharacterBySlug(s.build.templates.girl);
+  const j = await judge(b, s, ok.map((c) => c.path!), [
+    { label: `The boy as he appears in the book (page ${TEMPLATE_SOURCE_PAGE} layer):`, path: pageConfig(TEMPLATE_SOURCE_PAGE).gen_input },
+    ...(pose ? [{ label: "The girl template (pose, framing and size reference):", path: pose.ref_full_path }] : []),
+  ], "These are full-body template references of the book's own boy. Likeness = the same boy as in the book (face, hair, skin, every part of the outfit and its colours). Style = the same render. Quality also covers: standing upright facing the camera, whole body visible, framing and size like the girl template, plain white background.");
+  ok.forEach((c, i) => { const r = j.candidates[i]; if (r) { c.scores = r.scores; c.problems = r.problems; } });
+  const best = ok[j.bestIndex] ?? ok[0];
+  const pass = passes(best.scores, s.build.min_score);
+  if (!pass && b.body_tries < s.build.rounds) {
+    b.fix = j.fix;
+    b.round++;
+    note(b, `Template below the bar (best ${fmtScores(best.scores)}). Try ${b.body_tries + 1}: ${j.fix}`);
+    b.step = "tpl_full";
+    return true;
+  }
+  if (!pass) b.flags.push(`Template below the bar after ${b.body_tries} tries (${fmtScores(best.scores)}); used the best one.`);
+  b.ref_full = `${ROOT}/${b.id}/ref_full.png`;
+  await storage().upload(b.ref_full, await storage().download(best.path!), "image/png");
+  b.body_scores = best.scores ?? null;
+  b.portrait = b.ref_full;
+  b.fix = "";
+  note(b, `Template full body chosen (${fmtScores(best.scores)}).`);
+  b.step = "tpl_outfit";
+  return true;
+}
+
+async function enqueueTemplateOutfit(b: Build): Promise<boolean> {
+  b.portraits = [await enqueueGen(b, "tploutfit", { size: "1024x1536", input_paths: [b.ref_full!], prompt: PROMPTS.template_outfit })];
+  b.step = "review_tpl_outfit";
+  return false;
+}
+
+async function reviewTemplateOutfit(b: Build, s: Settings): Promise<boolean> {
+  if ((await settle(b, b.portraits, s, () => enqueueGen(b, "tploutfit", { size: "1024x1536", input_paths: [b.ref_full!], prompt: PROMPTS.template_outfit }))) === "waiting") return false;
+  const c = b.portraits.find((x) => x.path);
+  if (!c) return fail(b, "The outfit job failed in n8n; this is a service problem.", "service");
+  b.ref_outfit = `${ROOT}/${b.id}/ref_outfit.png`;
+  await storage().upload(b.ref_outfit, await storage().download(c.path!), "image/png");
+  note(b, "Outfit reference made. Waiting for the studio to approve the template.");
+  b.step = "confirm";
+  return true;
+}
+
+/** Studio action: build a missing outfit template (only the boy has no ready-made one) from the book. */
+export async function createTemplateBuild(kind: TemplateKind): Promise<Build> {
+  if (kind !== "boy") throw new Error("Only the boy template is made from the book; the girl templates are your Zainab characters.");
+  const s = await getSettings();
+  if (await db().getCharacterBySlug(s.build.templates.boy)) throw new Error(`The "${s.build.templates.boy}" template already exists.`);
+  const b = await createBuild({ name: "Boy template", kind, photos: [], source: "template" });
   void advanceBuild(b.id);
   return b;
 }
@@ -601,12 +692,14 @@ export async function restartBuild(id: string): Promise<Build> {
 const slugify = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "child";
 
 async function storeCharacter(b: Build): Promise<boolean> {
-  const slug = `${slugify(b.name)}-${b.id.slice(0, 6)}`;
+  const tplSlug = b.source === "template" ? (await getSettings()).build.templates[b.kind] : null;
+  if (tplSlug && (await db().getCharacterBySlug(tplSlug))) return fail(b, `A character "${tplSlug}" already exists; template not saved.`, "setup");
+  const slug = tplSlug ?? `${slugify(b.name)}-${b.id.slice(0, 6)}`;
   const full = `pipeline-assets/characters/${slug}/ref_full.png`;
   const outfit = `pipeline-assets/characters/${slug}/ref_outfit.png`;
   const existing = await db().getCharacterBySlug(slug);
   const c = existing ?? await db().insertCharacter({
-    slug, display_name: b.name.toUpperCase(), pronoun: b.kind === "boy" ? "he" : "she", description: b.description,
+    slug, display_name: tplSlug ? slug.toUpperCase() : b.name.toUpperCase(), pronoun: b.kind === "boy" ? "he" : "she", description: b.description,
     ref_full_path: full, ref_outfit_path: outfit,
   });
   const v = (await db().countJobsWithPrefix(`store_${slug}_v`)) + 1;
@@ -632,7 +725,10 @@ async function finishStore(b: Build, s: Settings): Promise<boolean> {
     if (failed.length >= 2) return fail(b, `Copying the character references failed: ${failed.at(-1)?.result?.error ?? "unknown"}`, "service");
     return false;
   }
-  if (s.build.auto_start_run) {
+  if (b.source === "template") {
+    await storage().remove([templateCache(c.slug)]).catch(() => undefined);
+    note(b, `Template "${c.slug}" is ready. Restart any build that failed because it was missing.`);
+  } else if (s.build.auto_start_run) {
     const { createRun, runAction } = await import("./services");
     const run = await createRun({ name: b.order_ref ? `Order ${b.order_ref} - ${c.display_name}` : `${c.display_name} (photo)`, character_id: c.id });
     b.run_id = run.id;

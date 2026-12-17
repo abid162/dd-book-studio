@@ -23,6 +23,7 @@ interface Entry { id: string; name: string; kind: Kind; status: string; step: st
 interface Scores { likeness: number; style: number; quality: number }
 interface Candidate { job: string; path?: string; locked_path?: string; mask_path?: string; page?: number; scores?: Scores; problems?: string[]; error?: string; stats?: Record<string, number | boolean> }
 interface Build extends Entry {
+  source: "dashboard" | "order" | "template";
   photos: string[]; photos_deleted: boolean; description: string; measured: { skin: string | null; hair: string | null };
   round: number; portraits: Candidate[]; portrait: string | null; portrait_scores: Scores | null; bodies: Candidate[];
   ref_full: string | null; ref_outfit: string | null; body_scores: Scores | null; probes: Candidate[]; flags: string[];
@@ -37,7 +38,7 @@ export default function PhotoBuilds() {
   const add = <button className="btn-primary" onClick={() => setOpen(true)}><Plus className="size-4" aria-hidden="true" />From a photo</button>;
   return (
     <div>
-      <PageHeader title="Characters from photos" meta={<span>A buyer's photo becomes a book character in the book's outfit. Shop orders appear here too.</span>} actions={add} />
+      <PageHeader title="Characters from photos" meta={<span>A buyer's photo becomes a book character in the book's outfit. Shop orders appear here too.</span>} actions={<><MakeBoyTemplate />{add}</>} />
       <ErrorBox error={q.error} />
       {q.isLoading ? <Skeleton className="h-40" /> : list.length === 0 ? (
         <div className="card">
@@ -61,6 +62,21 @@ export default function PhotoBuilds() {
       )}
       {open && <NewBuild onClose={() => setOpen(false)} />}
     </div>
+  );
+}
+
+/** The boy has no ready-made template: build it from the book's own boy (page 6), then approve it. */
+export function MakeBoyTemplate() {
+  const qc = useQueryClient();
+  const m = useMutation({
+    mutationFn: () => api<{ build: Build }>("builds", { json: { action: "make-template", kind: "boy" } }),
+    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["builds"] }); window.location.assign(`/photo/${r.build.id}`); },
+  });
+  return (
+    <span className="inline-flex flex-col items-end gap-1">
+      <button className="btn" disabled={m.isPending} onClick={() => m.mutate()}>{m.isPending ? "Starting" : "Make the boy template from the book"}</button>
+      {m.error && <span className="text-[12px] text-bad">{(m.error as Error).message}</span>}
+    </span>
   );
 }
 
@@ -163,10 +179,11 @@ export function PhotoBuildDetail() {
       <ErrorBox error={act.error} />
       <div className="mb-6 flex flex-wrap gap-2">
         {b.status === "awaiting_review" && <>
-          <button className="btn-primary" onClick={() => act.mutate("confirm")}>Approve and start the book</button>
+          <button className="btn-primary" onClick={() => act.mutate("confirm")}>{b.source === "template" ? "Approve and save the template" : "Approve and start the book"}</button>
           <input className="input max-w-sm" value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="What to change, e.g. her curls are tighter in the photo" />
           <button className="btn" onClick={() => act.mutate("retry")}>Try again</button>
         </>}
+        {b.status === "failed" && /Template character "/.test(b.error ?? "") && <MakeBoyTemplate />}
         {b.status === "failed" && !b.photos_deleted && <button className="btn" onClick={() => act.mutate("restart")}><RotateCcw className="size-4" aria-hidden="true" />Restart</button>}
         {b.run_id && <Link className="btn" to={`/runs/${b.run_id}`}>Open the book run</Link>}
       </div>
@@ -174,10 +191,15 @@ export function PhotoBuildDetail() {
       <section className="card mb-6 p-5">
         <h2 className="mb-4 text-[15px] font-semibold">Result</h2>
         <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-          {img(b.photos_deleted ? null : b.photos[0], b.photos_deleted ? "Photo (deleted)" : "Buyer's photo")}
-          {img(b.portrait, "Portrait", sc(b.portrait_scores))}
-          {img(b.ref_full, "Full body (outfit locked)", sc(b.body_scores))}
-          {img(b.template?.full, `Template: ${b.template?.slug ?? "-"}`)}
+          {b.source === "template" ? <>
+            {img(b.ref_full, "Full body", sc(b.body_scores))}
+            {img(b.ref_outfit, "Outfit")}
+          </> : <>
+            {img(b.photos_deleted ? null : b.photos[0], b.photos_deleted ? "Photo (deleted)" : "Buyer's photo")}
+            {img(b.portrait, "Portrait", sc(b.portrait_scores))}
+            {img(b.ref_full, "Full body (outfit locked)", sc(b.body_scores))}
+            {img(b.template?.full, `Template: ${b.template?.slug ?? "-"}`)}
+          </>}
         </div>
         {b.description && <p className="mt-4 text-[13px] leading-relaxed text-ink-300"><span className="text-ink-400">Look: </span>{b.description}</p>}
         {(b.measured.skin || b.measured.hair) && (
@@ -201,7 +223,7 @@ export function PhotoBuildDetail() {
           <h2 className="mb-4 text-[15px] font-semibold">Latest candidates</h2>
           <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
             {b.portraits.map((c) => <div key={c.job}>{img(c.path, `Portrait ${c.job.split("_").pop()}`, c.error ?? sc(c.scores))}</div>)}
-            {b.bodies.map((c) => <div key={c.job}>{img(c.locked_path ?? c.path, `Body ${c.job.split("_").pop()}`, c.error ?? sc(c.scores) ?? (c.problems ?? []).join(" "))}</div>)}
+            {b.bodies.map((c) => <div key={c.job}>{img(c.locked_path ?? c.path, `${b.source === "template" ? "Template" : "Body"} ${c.job.split("_").pop()}`, c.error ?? sc(c.scores) ?? (c.problems ?? []).join(" "))}</div>)}
           </div>
         </section>
       )}
