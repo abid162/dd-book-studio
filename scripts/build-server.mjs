@@ -12,6 +12,9 @@ await build({
   sourcemap: false,
   legalComments: "none",
   // some CommonJS dependencies call require(); give them one inside the ESM bundle
-  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+  // and __dirname / __filename, which some (libheif's emscripten glue) read at load time
+  banner: {
+    js: "import { createRequire as __cr } from 'node:module'; import { fileURLToPath as __fu } from 'node:url'; import { dirname as __dn } from 'node:path'; const require = __cr(import.meta.url); const __filename = __fu(import.meta.url); const __dirname = __dn(__filename);",
+  },
   logLevel: "info",
 });

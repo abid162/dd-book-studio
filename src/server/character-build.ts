@@ -166,9 +166,9 @@ export async function createBuild(d: NewBuild): Promise<Build> {
   return b;
 }
 
-/** Photo storage path for a new upload. */
-export function photoUploadPath(k: number, ext: "jpg" | "png") {
-  return `${ROOT}/uploads/${Date.now()}-${randomUUID().slice(0, 8)}/photo_${k}.${ext}`;
+/** Storage path for a buyer photo (always PNG: photos are converted at intake). */
+export function photoUploadPath(k: number) {
+  return `${ROOT}/uploads/${Date.now()}-${randomUUID().slice(0, 8)}/photo_${k}.png`;
 }
 
 // ---------------------------------------------------------------- advance

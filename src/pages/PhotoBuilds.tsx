@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { age, api, fmtUsd, uploadTo } from "../lib/api";
+import { age, api, fmtUsd } from "../lib/api";
 import { Badge, Collapsible, EmptyState, ErrorBox, Modal, PageHeader, Skeleton } from "../components/ui";
 import { ArrowLeft, Camera, Flag, ImageIcon, Plus, RotateCcw, Upload } from "lucide-react";
 
 type Kind = "boy" | "girl" | "girl_hijab";
+const PHOTO_ACCEPT = "image/jpeg,image/png,image/heic,image/heif,image/webp,image/avif,.jpg,.jpeg,.png,.heic,.heif,.webp,.avif";
 const KIND_LABEL: Record<Kind, string> = { boy: "Boy", girl: "Girl", girl_hijab: "Girl with hijab" };
 const KIND_HINT: Record<Kind, string> = {
   boy: "Face, hair and skin tone from the photo, the book boy's outfit.",
@@ -71,11 +72,15 @@ function NewBuild({ onClose }: { onClose: () => void }) {
   const m = useMutation({
     mutationFn: async () => {
       if (!photo) throw new Error("Choose a photo.");
-      const ext = photo.type === "image/png" ? "png" : "jpg";
-      if (!["image/png", "image/jpeg"].includes(photo.type)) throw new Error("The photo must be a JPEG or PNG.");
-      const { uploads } = await api("builds", { json: { action: "upload-urls", count: 1, ext } });
-      await uploadTo(uploads[0], photo);
-      return api<{ build: Build }>("builds", { json: { action: "create", name, kind, photo_paths: [uploads[0].path] } });
+      if (photo.size > 15 * 1024 * 1024) throw new Error("The photo is larger than 15 MB.");
+      // the server reads the real format from the bytes and converts it to PNG
+      const data = await new Promise<string>((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result));
+        r.onerror = () => reject(new Error("Could not read the file."));
+        r.readAsDataURL(photo);
+      });
+      return api<{ build: Build }>("builds", { json: { action: "create", name, kind, photos: [data] } });
     },
     onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["builds"] }); onClose(); window.location.assign(`/photo/${r.build.id}`); },
   });
@@ -101,11 +106,11 @@ function NewBuild({ onClose }: { onClose: () => void }) {
         <div>
           <span className="label">Photo of the child</span>
           <label className={`flex h-28 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed px-3 text-center text-[12px] transition-colors duration-150 focus-within:border-c2-500 hover:border-c2-500 ${photo ? "border-ok/50 bg-ok/5 text-ink-200" : "border-ink-600 bg-ink-800 text-ink-300"}`}>
-            <input type="file" accept="image/png,image/jpeg" className="sr-only" onChange={(e) => setPhoto(e.target.files?.[0] ?? null)} />
+            <input type="file" accept={PHOTO_ACCEPT} className="sr-only" onChange={(e) => setPhoto(e.target.files?.[0] ?? null)} />
             <Upload className={`size-4 ${photo ? "text-ok" : "text-c2-400"}`} aria-hidden="true" />
             <span className="max-w-full truncate">{photo ? photo.name : "A clear, well-lit photo of the face, looking at the camera"}</span>
           </label>
-          <p className="hint">Only the face, hair and skin tone are used. The photo is deleted automatically after the retention period in Settings.</p>
+          <p className="hint">JPEG, PNG, HEIC/HEIF (iPhone), WebP or AVIF, up to 15 MB. Only the face, hair and skin tone are used. The photo is stored as PNG and deleted automatically after the retention period in Settings.</p>
         </div>
         <ErrorBox error={m.error} />
         <div className="flex justify-end gap-2 border-t border-ink-700 pt-5">

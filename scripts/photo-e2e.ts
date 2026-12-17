@@ -174,6 +174,38 @@ let girlRun: string | null = null;
   check("dashboard builds API needs the login cookie", unauth.status === 401);
 }
 
+// ---- 5b. every phone format is accepted and stored as an upright PNG; the original is never stored
+{
+  const { readFileSync } = await import("node:fs");
+  const fn = (await import("../netlify/functions/orders")).default;
+  const H = { "x-dd-order-secret": "order-secret-123" };
+  const fx = (f: string) => readFileSync(new URL(`./fixtures/${f}`, import.meta.url)).toString("base64");
+  let ok = true, info: string[] = [];
+  for (const [f, kind] of [["photo.heic", "girl_hijab"], ["photo.webp", "girl"], ["photo.avif", "boy"], ["photo-exif-rotated.jpg", "girl"]] as const) {
+    const ref = `FMT-${f}`.replace(/[^\w.\-#]/g, "-");
+    const r = await fn(new Request("http://x/", { method: "POST", headers: H, body: JSON.stringify({ order_ref: ref, child_name: "Zara", kind, photos: [fx(f)], consent: true }) }));
+    const b = await cb.findBuildByOrder(ref);
+    const stored = b?.photos[0] ?? "";
+    const img = stored ? decodeImage(await storage().download(stored)) : null;
+    const upright = f.includes("rotated") ? img?.width === 700 && img?.height === 900 : img?.width === 900 && img?.height === 700;
+    const good = r.status === 201 && stored.endsWith(".png") && !!upright;
+    info.push(`${f}:${r.status}${good ? "" : ` ${stored} ${img?.width}x${img?.height}`}`);
+    ok &&= good;
+  }
+  check("HEIC, WebP, AVIF and EXIF-rotated JPEG orders become upright PNGs", ok, info.join(" "));
+  const gif = Buffer.from("GIF89a" + "x".repeat(200)).toString("base64");
+  const bad = await fn(new Request("http://x/", { method: "POST", headers: H, body: JSON.stringify({ order_ref: "FMT-gif", child_name: "Zara", kind: "girl", photos: [gif], consent: true }) }));
+  const msg = ((await bad.json()) as { error: string }).error;
+  check("an unsupported file is refused with the list of formats", bad.status === 400 && /HEIC\/HEIF, WebP or AVIF/.test(msg), msg);
+  const loginFn = (await import("../netlify/functions/auth-login")).default;
+  const login = await loginFn(new Request("http://x/", { method: "POST", body: JSON.stringify({ password: "test-password" }) }));
+  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
+  const dash = (await import("../netlify/functions/builds")).default;
+  const r = await dash(new Request("http://x/", { method: "POST", headers: { cookie }, body: JSON.stringify({ action: "create", name: "Noor", kind: "girl_hijab", photos: [`data:image/heic;base64,${fx("photo.heic")}`] }) }));
+  const j = (await r.json()) as { build?: { photos: string[] } };
+  check("the dashboard accepts a HEIC photo", r.status === 201 && !!j.build?.photos[0]?.endsWith(".png"), String(r.status));
+}
+
 // ---- 6. photo retention
 {
   const done = (await cb.listBuilds()).filter((e) => e.status === "done");

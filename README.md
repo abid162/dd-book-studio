@@ -132,11 +132,14 @@ runs unchanged:
    with a note, from the From photos page. The buyer has no say. Turn it off once the flow is trusted.
    Then the character is stored (dd-store) and the run starts.
 
-The real photo is only sent to the analyze and portrait steps. If OpenAI refuses the photo, portraits are
+Photos may be JPEG, PNG, HEIC/HEIF, WebP or AVIF (up to 15 MB, at least 400 px on the short side). The
+format is read from the bytes, and every photo is converted once at intake (`photo-formats.ts`,
+WebAssembly decoders bundled into the server) to an upright PNG of at most 2048 px; the original file is
+never stored. The real photo is only sent to the analyze and portrait steps. If OpenAI refuses the photo, portraits are
 made from the likeness sheet alone and the build is flagged. Buyer photos are deleted
 `photo_retention_days` after the build finishes. Build state is JSON in `pipeline-runs/builds/` (no schema
 change). Dashboard: **From photos**. Shop: `POST /.netlify/functions/orders` with header
-`X-DD-Order-Secret` and `{ order_ref, child_name, kind, photos: [base64], consent: true }`; `GET ?ref=`
+`X-DD-Order-Secret` and `{ order_ref, child_name, kind, photos: [base64 of any supported format], consent: true }`; `GET ?ref=`
 returns the status (and whether a new photo is needed). Test: `npm run mock:photo`.
 
 ## Files

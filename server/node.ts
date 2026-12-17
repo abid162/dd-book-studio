@@ -144,7 +144,7 @@ async function handleFunction(name: string, req: IncomingMessage, res: ServerRes
     return send(res, 429, JSON.stringify({ error: "Too many attempts. Try again in 15 minutes." }), { "content-type": "application/json" });
   }
 
-  const body = ["GET", "HEAD"].includes(req.method ?? "GET") ? undefined : await readBody(req, name === "mock-file" ? 40 * 1024 * 1024 : MAX_BODY);
+  const body = ["GET", "HEAD"].includes(req.method ?? "GET") ? undefined : await readBody(req, name === "mock-file" || name === "orders" || name === "builds" ? 45 * 1024 * 1024 : MAX_BODY);
   const request = toRequest(req, body);
 
   if (name.endsWith("-background")) {
