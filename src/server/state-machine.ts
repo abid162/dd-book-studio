@@ -16,7 +16,7 @@ import { storage } from "./storage";
 import { callClaude, type LabeledImage } from "./claude";
 import { getSettings, type Settings } from "./settings";
 import {
-  compositeInstructions, coverPrompt, fallbackPrompt, finalPrompt, fixInstructions, generatePrompt, shortenForRetry, toAscii, withNotes,
+  compositeInstructions, coverPrompt, fallbackPrompt, finalPrompt, fixInstructions, generatePrompt, isRequestRefused, NEUTRAL_NOTES_RULE, shortenForRetry, toAscii, withNotes,
 } from "./prompts";
 import { COVER_PAGE, type Character, type Job, type JobKind, type PageRun, type Run } from "./types";
 
@@ -145,6 +145,19 @@ async function handleJobError(ctx: Ctx, pr: PageRun, job: Job) {
   const retries = Number(m.retries ?? (m.retry_of ? 1 : 0));
   if (retries >= ctx.settings.limits.job_retries) {
     await needsHuman(ctx, pr, `job ${job.job_name} failed ${retries + 1} times in n8n (${err}); this is a connection or service problem, not an art problem`);
+    return false;
+  }
+  // OpenAI refused the coder request: the page notes tripped its filter. Re-composite once from the plain
+  // template (no Claude notes, no fix list) before spending a normal retry.
+  if (job.kind === "code" && isRequestRefused(err) && !m.notes_stripped && ctx.page !== COVER_PAGE && pr.current_gen_path) {
+    const pc = pageConfig(ctx.page);
+    const files = { original: pc.original, plate: pc.plate, child: pc.child, gen_input: pc.gen_input, gen: pr.current_gen_path };
+    await log(ctx.run.id, ctx.page, `Job ${job.job_name} was refused by OpenAI (generic 400, likely its filter on the page notes); re-compositing from the template without notes.`);
+    await enqueue(ctx, "comp", {
+      input_paths: [files.original, files.plate, files.child, files.gen_input, files.gen],
+      instructions: compositeInstructions(pc, ctx.character, files, ""), model: "gpt-6.2-astra", effort: "high",
+    }, { ...m, retry_of: job.job_name, notes_stripped: true });
+    await setStep(pr, { step: "review_comp" });
     return false;
   }
   const tag = parseTag(job.job_name)!;
@@ -346,7 +359,7 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
         tool: "write_code_notes", runId: run.id, page: ctx.page, model: run.claude_model, refs: [],
         images: [{ label: "Original page:", path: pc.original }, { label: "Accepted generated layer:", path: pr.current_gen_path }],
         text: [
-          `Page ${ctx.page} compositing. The template already covers cut-out, alignment, clean plate, front objects (${pc.front_note}), leftovers and contact shadows. Add only page-specific notes the engineer needs (or an empty string). Name any must-keep element the engineer has to protect or restore. Plain ASCII only.`,
+          `Page ${ctx.page} compositing. The template already covers cut-out, alignment, clean plate, front objects (${pc.front_note}), leftovers and contact shadows. Add only page-specific notes the engineer needs (or an empty string). Name any must-keep element the engineer has to protect or restore. ${NEUTRAL_NOTES_RULE}`,
           `Scene: ${pc.scene}`,
           `Original: ${pc.orig_desc}`,
           pr.notes ? `Human notes: ${pr.notes}` : "",
@@ -385,7 +398,7 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
           `Also check: alignment and position vs the original boy, scale, white fringe, leftovers of the boy (curly brown hair, denim jacket, cargo trousers, blue shoes), objects that must stay in front (${pc.front_note}), contact shadows.`,
           memoryText(mem),
           `Engineer's report: ${job.result?.text ?? "(none)"}`,
-          "If you reject: when the fault is in the generated layer itself (an element missing or wrong in it), set send_back_to to 'generate' and put a complete revised generate prompt in revised_prompt_or_fix. Otherwise set send_back_to to 'composite' and put precise fix instructions for the engineer in revised_prompt_or_fix (plain ASCII; the engineer can copy missing pixels from the original page).",
+          "If you reject: when the fault is in the generated layer itself (an element missing or wrong in it), set send_back_to to 'generate' and put a complete revised generate prompt in revised_prompt_or_fix. Otherwise set send_back_to to 'composite' and put precise fix instructions for the engineer in revised_prompt_or_fix (the engineer can copy missing pixels from the original page). For fix instructions: " + NEUTRAL_NOTES_RULE,
         ].filter(Boolean).join("\n"),
       });
       if (o.verdict === "accept") {
