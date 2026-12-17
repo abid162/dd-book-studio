@@ -120,7 +120,9 @@ runs unchanged:
    here with a message for the buyer. Claude writes a head-only likeness sheet; skin and hair colours are
    **measured from the photo pixels** in code.
 2. **Template**: the locked outfit template for the kind (Settings, default slugs `boy`, `zainab`,
-   `zainab-hijab`). Claude locates its head zone once (`locate_head`), cached in `pipeline-runs/templates/`.
+   `zainab-hijab`). The boy has no ready-made template: **Make the boy template from the book** (From
+   photos page) draws the book's own boy from the page 6 layer, standing like the girl template, plus his
+   outfit reference, and saves it as `boy` once you approve it. Claude locates each template's head zone once (`locate_head`), cached in `pipeline-runs/templates/`.
 3. **Portrait** (dd-generate, N candidates): photo + template -> head-and-shoulders in the book's style.
    Claude scores likeness / style / quality (`judge_character`) and retries with fixes.
 4. **Body** (dd-generate): template full body + portrait. `headswap.ts` aligns the render to the template
@@ -132,11 +134,14 @@ runs unchanged:
    with a note, from the From photos page. The buyer has no say. Turn it off once the flow is trusted.
    Then the character is stored (dd-store) and the run starts.
 
-The real photo is only sent to the analyze and portrait steps. If OpenAI refuses the photo, portraits are
+Photos may be JPEG, PNG, HEIC/HEIF, WebP or AVIF (up to 15 MB, at least 400 px on the short side). The
+format is read from the bytes, and every photo is converted once at intake (`photo-formats.ts`,
+WebAssembly decoders bundled into the server) to an upright PNG of at most 2048 px; the original file is
+never stored. The real photo is only sent to the analyze and portrait steps. If OpenAI refuses the photo, portraits are
 made from the likeness sheet alone and the build is flagged. Buyer photos are deleted
 `photo_retention_days` after the build finishes. Build state is JSON in `pipeline-runs/builds/` (no schema
 change). Dashboard: **From photos**. Shop: `POST /.netlify/functions/orders` with header
-`X-DD-Order-Secret` and `{ order_ref, child_name, kind, photos: [base64], consent: true }`; `GET ?ref=`
+`X-DD-Order-Secret` and `{ order_ref, child_name, kind, photos: [base64 of any supported format], consent: true }`; `GET ?ref=`
 returns the status (and whether a new photo is needed). Test: `npm run mock:photo`.
 
 ## Files

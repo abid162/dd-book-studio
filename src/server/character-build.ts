@@ -26,14 +26,15 @@ import { env } from "./env";
 import { storage } from "./storage";
 import { callClaude, type ToolOutput } from "./claude";
 import { getSettings, type BuildSettings, type Settings, type TemplateKind } from "./settings";
-import { decodeImage, encodePng, sizeOf } from "./image";
-import { describeHeadSwap, headSwapLock, hex, measureColor, parseHex, type HeadSwapStats, type HeadZone } from "./headswap";
+import { decodeImage, encodePng, resize, sizeOf, type RGBA } from "./image";
+import { blur01 } from "./lock";
+import { describeHeadSwap, ellipseMask, headSwapLock, hex, measureColor, parseHex, type HeadSwapStats, type HeadZone } from "./headswap";
 import { bookConfig, pageConfig } from "./config";
 import { fill, generatePrompt } from "./prompts";
 import { PROMPTS } from "./generated/prompts";
 import type { Character, Job } from "./types";
 
-export const BUILD_STEPS = ["analyze", "template", "portrait", "review_portrait", "body", "review_body", "probe", "review_probe", "confirm", "store", "review_store", "done", "failed"] as const;
+export const BUILD_STEPS = ["tpl_full", "analyze", "template", "portrait", "review_portrait", "body", "review_body", "probe", "review_probe", "confirm", "store", "review_store", "done", "failed"] as const;
 export type BuildStep = (typeof BUILD_STEPS)[number];
 export type BuildStatus = "running" | "awaiting_review" | "done" | "failed";
 
@@ -60,7 +61,8 @@ export interface Build {
   step: BuildStep;
   kind: TemplateKind;
   name: string;
-  source: "dashboard" | "order";
+  /** "template": builds a locked outfit template from the book itself (no photo). */
+  source: "dashboard" | "order" | "template";
   order_ref: string | null;
   photos: string[];
   photos_deleted: boolean;
@@ -153,9 +155,10 @@ function note(b: Build, message: string) {
 export interface NewBuild { name: string; kind: TemplateKind; photos: string[]; source: Build["source"]; order_ref?: string | null }
 
 export async function createBuild(d: NewBuild): Promise<Build> {
+  const tpl = d.source === "template";
   const b: Build = {
     id: randomUUID(), created_at: now(), updated_at: now(), finished_at: null,
-    status: "running", step: "analyze", kind: d.kind, name: d.name.trim(), source: d.source, order_ref: d.order_ref ?? null,
+    status: "running", step: tpl ? "tpl_full" : "analyze", kind: d.kind, name: d.name.trim(), source: d.source, order_ref: d.order_ref ?? null,
     photos: d.photos, photos_deleted: false, template: null, analysis: null, measured: { skin: null, hair: null }, description: "",
     round: 1, body_tries: 0, probe_rounds: 0, photo_free: false, history: [], fix: "", review_note: null, review_retries: 0,
     portraits: [], portrait: null, portrait_scores: null, bodies: [], ref_full: null, ref_outfit: null, body_scores: null, probes: [],
@@ -166,9 +169,9 @@ export async function createBuild(d: NewBuild): Promise<Build> {
   return b;
 }
 
-/** Photo storage path for a new upload. */
-export function photoUploadPath(k: number, ext: "jpg" | "png") {
-  return `${ROOT}/uploads/${Date.now()}-${randomUUID().slice(0, 8)}/photo_${k}.${ext}`;
+/** Storage path for a buyer photo (always PNG: photos are converted at intake). */
+export function photoUploadPath(k: number) {
+  return `${ROOT}/uploads/${Date.now()}-${randomUUID().slice(0, 8)}/photo_${k}.png`;
 }
 
 // ---------------------------------------------------------------- advance
@@ -215,6 +218,7 @@ export async function advanceBuilds(): Promise<string[]> {
 async function step(b: Build, s: Settings): Promise<boolean> {
   const cfg = s.build;
   switch (b.step) {
+    case "tpl_full": return enqueueTemplateFull(b, s);
     case "analyze": return analyze(b, s);
     case "template": return loadTemplate(b, s);
     case "portrait": return enqueuePortraits(b, cfg);
@@ -224,7 +228,7 @@ async function step(b: Build, s: Settings): Promise<boolean> {
     case "probe": return enqueueProbes(b, cfg);
     case "review_probe": return reviewProbes(b, s);
     case "confirm":
-      if (cfg.studio_review) { b.status = "awaiting_review"; note(b, "Waiting for the studio to approve the character."); return false; }
+      if (cfg.studio_review || b.source === "template") { b.status = "awaiting_review"; note(b, "Waiting for the studio to approve the character."); return false; }
       b.step = "store";
       return true;
     case "store": return storeCharacter(b);
@@ -572,7 +576,7 @@ export async function reviewAction(id: string, action: "confirm" | "retry", note
     b.review_note = (noteText ?? "").trim().slice(0, 300) || null;
     b.round = 1; b.probe_rounds = 0; b.fix = "";
     note(b, `The studio asked for another try (${b.review_retries}/${s.build.review_retries})${b.review_note ? `: ${b.review_note}` : ""}.`);
-    b.step = "portrait";
+    b.step = b.source === "template" ? "tpl_full" : "portrait";
   }
   b.status = "running";
   await save(b);
@@ -589,10 +593,89 @@ export async function restartBuild(id: string): Promise<Build> {
   b.status = "running";
   b.error = null;
   b.finished_at = null;
-  if (b.step === "failed") b.step = b.ref_full ? "probe" : b.portrait ? "body" : b.template ? "portrait" : b.analysis?.usable ? "template" : "analyze";
+  if (b.step === "failed" && b.source === "template") b.step = "tpl_full";
+  else if (b.step === "failed") b.step = b.ref_full ? "probe" : b.portrait ? "body" : b.template ? "portrait" : b.analysis?.usable ? "template" : "analyze";
   b.round = Math.min(b.round, 1); b.body_tries = 0; b.probe_rounds = 0;
   note(b, `Restarted at ${b.step}.`);
   await save(b);
+  void advanceBuild(b.id);
+  return b;
+}
+
+// ---------------------------------------------------------------- template from the book
+/** Book page whose layer shows the original boy standing full length. */
+export const TEMPLATE_SOURCE_PAGE = 6;
+export const BOOK_BOY_DESCRIPTION = "the original boy of the book: a 7 year old boy with curly brown hair, a denim jacket, cargo trousers and blue shoes";
+
+/**
+ * The boy template is the book's own art, not a redraw: the page 6 layer (the Canva cut-out of the boy,
+ * standing full length) is cropped onto a white 2:3 canvas as the full-body reference, and the outfit
+ * reference is the same image with the head painted out in code. No image model is involved, so every
+ * pixel of the outfit is the book's.
+ */
+async function enqueueTemplateFull(b: Build, s: Settings): Promise<boolean> {
+  if (!bookConfig().pages.some((p) => p.page === TEMPLATE_SOURCE_PAGE)) return fail(b, `Page ${TEMPLATE_SOURCE_PAGE} is not in config/pages.json.`, "setup");
+  b.description = BOOK_BOY_DESCRIPTION;
+  const layer = decodeImage(await storage().download(pageConfig(TEMPLATE_SOURCE_PAGE).gen_input));
+  const full = cropFigure(layer, 1024, 1536);
+  b.ref_full = `${ROOT}/${b.id}/ref_full.png`;
+  await storage().upload(b.ref_full, encodePng(full), "image/png");
+  b.portrait = b.ref_full;
+
+  const r = await callClaude({
+    tool: "locate_head", runId: null, page: null, model: s.claude_model, refs: [],
+    images: [{ label: "Template character (the book's boy), full body:", path: b.ref_full }],
+    text: "Return the ellipse over the whole head, all the hair and the neck down to the collar.",
+  });
+  b.cost_usd += r.costUsd;
+  const outfit = { width: full.width, height: full.height, data: new Uint8Array(full.data) };
+  const zone = ellipseMask(full.width, full.height, r.output.zone);
+  const soft = blur01(zone, full.width, full.height, 4);
+  for (let i = 0, p = 0; i < soft.length; i++, p += 4) {
+    const w = soft[i];
+    if (w <= 0) continue;
+    for (let k = 0; k < 3; k++) outfit.data[p + k] = Math.round(outfit.data[p + k] * (1 - w) + 255 * w);
+  }
+  b.ref_outfit = `${ROOT}/${b.id}/ref_outfit.png`;
+  await storage().upload(b.ref_outfit, encodePng(outfit), "image/png");
+  note(b, `Template made from the book's own boy (page ${TEMPLATE_SOURCE_PAGE} layer), cropped onto white; outfit reference = the same image with the head painted out. No image model used. Waiting for the studio to approve it.`);
+  b.step = "confirm";
+  return true;
+}
+
+/** Crop the non-white figure of a layer and centre it, with a margin, on a white W x H canvas. */
+export function cropFigure(img: RGBA, W: number, H: number): RGBA {
+  let x0 = img.width, y0 = img.height, x1 = -1, y1 = -1;
+  for (let y = 0; y < img.height; y++)
+    for (let x = 0; x < img.width; x++) {
+      const p = (y * img.width + x) * 4, d = img.data;
+      if (d[p + 3] > 16 && (d[p] < 245 || d[p + 1] < 245 || d[p + 2] < 245)) {
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+    }
+  const out = { width: W, height: H, data: new Uint8Array(W * H * 4).fill(255) };
+  if (x1 < 0) return out;
+  const fw = x1 - x0 + 1, fh = y1 - y0 + 1;
+  const k = Math.min((W * 0.86) / fw, (H * 0.92) / fh);
+  const tw = Math.max(1, Math.round(fw * k)), th = Math.max(1, Math.round(fh * k));
+  const src = { width: fw, height: fh, data: new Uint8Array(fw * fh * 4) };
+  for (let y = 0; y < fh; y++) src.data.set(img.data.subarray(((y0 + y) * img.width + x0) * 4, ((y0 + y) * img.width + x1 + 1) * 4), y * fw * 4);
+  const scaled = resize(src, tw, th);
+  const ox = Math.round((W - tw) / 2), oy = Math.round((H - th) / 2);
+  for (let y = 0; y < th; y++)
+    for (let x = 0; x < tw; x++) {
+      const sp = (y * tw + x) * 4, dp = ((oy + y) * W + ox + x) * 4, a = scaled.data[sp + 3] / 255;
+      for (let c = 0; c < 3; c++) out.data[dp + c] = Math.round(scaled.data[sp + c] * a + 255 * (1 - a));
+    }
+  return out;
+}
+
+/** Studio action: build a missing outfit template (only the boy has no ready-made one) from the book. */
+export async function createTemplateBuild(kind: TemplateKind): Promise<Build> {
+  if (kind !== "boy") throw new Error("Only the boy template is made from the book; the girl templates are your Zainab characters.");
+  const s = await getSettings();
+  if (await db().getCharacterBySlug(s.build.templates.boy)) throw new Error(`The "${s.build.templates.boy}" template already exists.`);
+  const b = await createBuild({ name: "Boy template", kind, photos: [], source: "template" });
   void advanceBuild(b.id);
   return b;
 }
@@ -601,12 +684,14 @@ export async function restartBuild(id: string): Promise<Build> {
 const slugify = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "child";
 
 async function storeCharacter(b: Build): Promise<boolean> {
-  const slug = `${slugify(b.name)}-${b.id.slice(0, 6)}`;
+  const tplSlug = b.source === "template" ? (await getSettings()).build.templates[b.kind] : null;
+  if (tplSlug && (await db().getCharacterBySlug(tplSlug))) return fail(b, `A character "${tplSlug}" already exists; template not saved.`, "setup");
+  const slug = tplSlug ?? `${slugify(b.name)}-${b.id.slice(0, 6)}`;
   const full = `pipeline-assets/characters/${slug}/ref_full.png`;
   const outfit = `pipeline-assets/characters/${slug}/ref_outfit.png`;
   const existing = await db().getCharacterBySlug(slug);
   const c = existing ?? await db().insertCharacter({
-    slug, display_name: b.name.toUpperCase(), pronoun: b.kind === "boy" ? "he" : "she", description: b.description,
+    slug, display_name: tplSlug ? slug.toUpperCase() : b.name.toUpperCase(), pronoun: b.kind === "boy" ? "he" : "she", description: b.description,
     ref_full_path: full, ref_outfit_path: outfit,
   });
   const v = (await db().countJobsWithPrefix(`store_${slug}_v`)) + 1;
@@ -632,7 +717,10 @@ async function finishStore(b: Build, s: Settings): Promise<boolean> {
     if (failed.length >= 2) return fail(b, `Copying the character references failed: ${failed.at(-1)?.result?.error ?? "unknown"}`, "service");
     return false;
   }
-  if (s.build.auto_start_run) {
+  if (b.source === "template") {
+    await storage().remove([templateCache(c.slug)]).catch(() => undefined);
+    note(b, `Template "${c.slug}" is ready. Restart any build that failed because it was missing.`);
+  } else if (s.build.auto_start_run) {
     const { createRun, runAction } = await import("./services");
     const run = await createRun({ name: b.order_ref ? `Order ${b.order_ref} - ${c.display_name}` : `${c.display_name} (photo)`, character_id: c.id });
     b.run_id = run.id;

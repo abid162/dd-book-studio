@@ -3,46 +3,53 @@ import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { env } from "./env";
 import { storage } from "./storage";
-import { decodeImage, isJpeg, isPng } from "./image";
+import { PHOTO_FORMATS_LABEL, photoToPng, sniffPhoto } from "./photo-formats";
 import { HttpError } from "./services";
 import { TEMPLATE_KINDS } from "./settings";
 import {
-  advanceBuild, buildPaths, reviewAction, createBuild, findBuildByOrder, getBuild, listBuilds, photoUploadPath, restartBuild, type Build,
+  advanceBuild, buildPaths, reviewAction, createBuild, createTemplateBuild, findBuildByOrder, getBuild, listBuilds, photoUploadPath, restartBuild, type Build,
 } from "./character-build";
 
-const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
+/** Per photo, before conversion. Phones' full-size JPEG/HEIC files are 2-12 MB. */
+export const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
+const MIN_SHORT_SIDE = 400;
 const Kind = z.enum(TEMPLATE_KINDS);
 const Name = z.string().trim().min(1).max(24).regex(/^[\p{L} '\-]+$/u, "letters, spaces, apostrophes and dashes only");
+/** base64, optionally as a data: URL */
+const Photo = z.string().min(100).max(Math.ceil((MAX_PHOTO_BYTES * 4) / 3) + 200);
 
-/** A photo must be a real PNG/JPEG we can decode, big enough to show a face. */
-async function checkPhoto(path: string) {
-  if (!(await storage().exists(path))) throw new HttpError(400, `Upload missing: ${path}`);
-  const bytes = await storage().download(path);
-  if (bytes.length > MAX_PHOTO_BYTES) throw new HttpError(400, "Photo is larger than 8 MB.");
-  if (!isPng(bytes) && !isJpeg(bytes)) throw new HttpError(400, "Photos must be JPEG or PNG.");
-  const img = decodeImage(bytes);
-  if (Math.min(img.width, img.height) < 400) throw new HttpError(400, "Photo is too small (at least 400 px on the short side).");
+/**
+ * Takes a buyer photo in any supported format (sniffed from the bytes), converts it to an upright PNG
+ * and stores only that. The original file is never stored.
+ */
+async function intakePhotos(photos: string[]): Promise<string[]> {
+  const paths: string[] = [];
+  for (let k = 0; k < photos.length; k++) {
+    const bytes = new Uint8Array(Buffer.from(photos[k].replace(/^data:[^,]*;base64,/, ""), "base64"));
+    const label = photos.length > 1 ? `Photo ${k + 1}` : "The photo";
+    if (bytes.length > MAX_PHOTO_BYTES) throw new HttpError(400, `${label} is larger than ${MAX_PHOTO_BYTES / 1024 / 1024} MB.`);
+    if (!sniffPhoto(bytes)) throw new HttpError(400, `${label} is not a supported image. Use ${PHOTO_FORMATS_LABEL}.`);
+    let png: Awaited<ReturnType<typeof photoToPng>>;
+    try { png = await photoToPng(bytes); } catch (err) { throw new HttpError(400, `${label}: ${(err as Error).message}`); }
+    if (Math.min(png.width, png.height) < MIN_SHORT_SIDE) throw new HttpError(400, `${label} is too small (at least ${MIN_SHORT_SIDE} px on the short side).`);
+    const path = photoUploadPath(k + 1);
+    await storage().upload(path, png.png, "image/png");
+    paths.push(path);
+  }
+  return paths;
 }
 
 // ---------------------------------------------------------------- dashboard
-export async function photoUploadUrls(countRaw: unknown, extRaw: unknown) {
-  const count = z.number().int().min(1).max(2).parse(countRaw ?? 1);
-  const ext = z.enum(["jpg", "png"]).parse(extRaw ?? "jpg");
-  const out = [];
-  for (let k = 1; k <= count; k++) out.push(await storage().signedUploadUrl(photoUploadPath(k, ext)));
-  return { uploads: out };
-}
-
 const NewBuildSchema = z.object({
   name: Name,
   kind: Kind,
-  photo_paths: z.array(z.string().startsWith("pipeline-runs/builds/uploads/")).min(1).max(2),
+  photos: z.array(Photo).min(1).max(2),
 });
 
 export async function startBuildFromDashboard(input: unknown) {
   const d = NewBuildSchema.parse(input);
-  for (const p of d.photo_paths) await checkPhoto(p);
-  const b = await createBuild({ name: d.name, kind: d.kind, photos: d.photo_paths, source: "dashboard" });
+  const photos = await intakePhotos(d.photos);
+  const b = await createBuild({ name: d.name, kind: d.kind, photos, source: "dashboard" });
   void advanceBuild(b.id);
   return b;
 }
@@ -52,6 +59,11 @@ export async function buildView(id: string) {
   if (!b) throw new HttpError(404, "Build not found");
   const urls = await storage().signedUrls(buildPaths(b), 3600);
   return { build: b, urls };
+}
+
+export async function makeTemplate(input: unknown) {
+  const d = z.object({ kind: Kind }).parse(input);
+  try { return await createTemplateBuild(d.kind); } catch (err) { throw new HttpError(400, (err as Error).message); }
 }
 
 export async function buildAction(input: unknown) {
@@ -79,8 +91,8 @@ const OrderSchema = z.object({
   order_ref: z.string().trim().min(1).max(80).regex(/^[\w.\-#]+$/),
   child_name: Name,
   kind: Kind,
-  /** base64 (optionally a data: URL) JPEG or PNG; 1 or 2 photos */
-  photos: z.array(z.string().min(100)).min(1).max(2),
+  /** base64 (optionally a data: URL): JPEG, PNG, HEIC/HEIF, WebP or AVIF; 1 or 2 photos */
+  photos: z.array(Photo).min(1).max(2),
   consent: z.literal(true),
 });
 
@@ -88,15 +100,7 @@ export async function createOrder(input: unknown) {
   const d = OrderSchema.parse(input);
   const existing = await findBuildByOrder(d.order_ref);
   if (existing && existing.status !== "failed") throw new HttpError(409, `Order ${d.order_ref} already has a character (${existing.status}).`);
-  const paths: string[] = [];
-  for (let k = 0; k < d.photos.length; k++) {
-    const bytes = new Uint8Array(Buffer.from(d.photos[k].replace(/^data:image\/\w+;base64,/, ""), "base64"));
-    if (!isPng(bytes) && !isJpeg(bytes)) throw new HttpError(400, `Photo ${k + 1} is not a JPEG or PNG.`);
-    const path = photoUploadPath(k + 1, isPng(bytes) ? "png" : "jpg");
-    await storage().upload(path, bytes, isPng(bytes) ? "image/png" : "image/jpeg");
-    await checkPhoto(path);
-    paths.push(path);
-  }
+  const paths = await intakePhotos(d.photos);
   const b = await createBuild({ name: d.child_name, kind: d.kind, photos: paths, source: "order", order_ref: d.order_ref });
   void advanceBuild(b.id);
   return orderStatus(b);

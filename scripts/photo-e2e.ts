@@ -61,6 +61,10 @@ async function photo(tag: string) {
   await storage().upload(p, encodeJpeg(img, 92), "image/jpeg");
   return p;
 }
+/** Book runs started by finished builds share the n8n queue; pause them so the next build isn't slowed. */
+async function pauseRuns() {
+  for (const run of await db().listRuns()) if (run.status === "running") await db().updateRun(run.id, { status: "paused" });
+}
 async function until(id: string, ok: (b: NonNullable<Awaited<ReturnType<typeof cb.getBuild>>>) => boolean, maxMs = 90_000) {
   const t0 = Date.now();
   for (;;) {
@@ -77,15 +81,45 @@ check("studio review is on by default", (await getSettings()).build.studio_revie
 { const s0 = await getSettings(); await saveSettings({ ...s0, build: { ...s0.build, studio_review: false } }); }
 
 // ---- 1. missing template fails clearly
+let samId = "";
 {
   const b = await cb.createBuild({ name: "Sam", kind: "boy", photos: [await photo("sam")], source: "dashboard" });
+  samId = b.id;
   const r = await until(b.id, (x) => x.status !== "running");
   check("missing template fails with a setup message", r.status === "failed" && /Template character "boy"/.test(r.error ?? ""), r.error ?? r.status);
 }
 
-await addTemplate("boy", "he", [70, 110, 160]);
 await addTemplate("zainab", "she", [40, 70, 150]);
 await addTemplate("zainab-hijab", "she", [40, 70, 150]);
+
+// ---- 1b. the boy template is made from the book's own boy, and waits for the studio's approval
+{
+  const t = await cb.createTemplateBuild("boy");
+  let r = await until(t.id, (x) => x.status !== "running");
+  const jobs = (await db().listJobsByStatus(["queued", "sent", "running", "done", "error"])).filter((j) => j.job_name.startsWith(`cb${t.id.slice(0, 6)}`));
+  const { pageConfig } = await import("../src/server/config");
+  const fromBook = cb.cropFigure(decodeImage(await storage().download(pageConfig(cb.TEMPLATE_SOURCE_PAGE).gen_input)), 1024, 1536);
+  const full = r.ref_full ? decodeImage(await storage().download(r.ref_full)) : null;
+  const same = !!full && Buffer.compare(Buffer.from(encodePng(full)), Buffer.from(encodePng(fromBook))) === 0;
+  check("boy template is the book's own page 6 cut-out (no image model) and waits for approval", r.status === "awaiting_review" && !!r.ref_outfit && same && jobs.length === 0 && !r.character_id, `${r.status} jobs=${jobs.length} same=${same} ${r.error ?? ""}`);
+  if (full && r.ref_outfit) {
+    const out = decodeImage(await storage().download(r.ref_outfit));
+    let changed = 0, whiteHead = true;
+    for (let i = 0; i < out.data.length; i += 4) if (out.data[i] !== full.data[i]) { changed++; if (out.data[i] < full.data[i]) whiteHead = false; }
+    check("outfit reference = the cut-out with only the head painted white", changed > 0 && changed < (out.data.length / 4) * 0.25 && whiteHead, `changed ${changed}`);
+  }
+  await cb.reviewAction(t.id, "confirm");
+  r = await until(t.id, (x) => x.status !== "running");
+  const boy = await db().getCharacterBySlug("boy");
+  check("approved template is saved as character \"boy\" without starting a book", r.status === "done" && !!boy && !r.run_id && (await storage().exists(boy!.ref_full_path)), r.status);
+  let dup = "";
+  try { await cb.createTemplateBuild("boy"); } catch (e) { dup = (e as Error).message; }
+  check("the boy template cannot be made twice", /already exists/.test(dup), dup);
+  await cb.restartBuild(samId);
+  const sam = await until(samId, (x) => x.status !== "running");
+  check("the failed boy build finishes after a restart", sam.status === "done" && !!sam.character_id, `${sam.status} ${sam.error ?? ""}`);
+  await pauseRuns();
+}
 
 // ---- 2. bad photo
 {
@@ -130,6 +164,7 @@ let girlRun: string | null = null;
   check("probe pages were rendered before the run", r.probes.length === 2 && r.probes.every((p) => !!p.path || !!p.error));
   const run = await db().getRun(r.run_id!);
   check("the run uses the new character", run?.character_id === r.character_id && run?.status === "running");
+  await pauseRuns();
   const genJobs = (await db().listJobsByStatus(["queued", "sent", "running", "done", "error"])).filter((j) => j.job_name.startsWith(`cb${r.id.slice(0, 6)}_`));
   const photoUsed = genJobs.filter((j) => ((j.payload as { input_paths: string[] }).input_paths ?? []).some((p) => p.startsWith("pipeline-runs/builds/uploads/")));
   check("the real photo only goes to portrait jobs", photoUsed.length > 0 && photoUsed.every((j) => /_portrait_r\d+_v\d+$/.test(j.job_name)), `${photoUsed.length} jobs`);
@@ -141,7 +176,7 @@ let girlRun: string | null = null;
   await saveSettings({ ...s, build: { ...s.build, studio_review: true, auto_start_run: false } });
   const b = await cb.createBuild({ name: "Maryam", kind: "girl_hijab", photos: [await photo("maryam")], source: "dashboard" });
   let r = await until(b.id, (x) => x.status !== "running");
-  check("hijab build waits for the studio's approval", r.status === "awaiting_review" && !!r.ref_full && !r.character_id, r.status);
+  check("hijab build waits for the studio's approval", r.status === "awaiting_review" && !!r.ref_full && !r.character_id, `${r.status} ${r.step} ${r.log.slice(-4).map((l) => l.message.slice(0, 160)).join(" | ")}`);
   check("hijab build measures no hair and keeps it out of the prompts", r.measured.hair === null && !/Hair exactly/.test(r.log.map((l) => l.message).join("\n")));
   await cb.reviewAction(b.id, "retry", "her eyes are a bit bigger");
   r = await until(b.id, (x) => x.status !== "running");
@@ -172,6 +207,38 @@ let girlRun: string | null = null;
   const dash = (await import("../netlify/functions/builds")).default;
   const unauth = await dash(new Request("http://x/.netlify/functions/builds"));
   check("dashboard builds API needs the login cookie", unauth.status === 401);
+}
+
+// ---- 5b. every phone format is accepted and stored as an upright PNG; the original is never stored
+{
+  const { readFileSync } = await import("node:fs");
+  const fn = (await import("../netlify/functions/orders")).default;
+  const H = { "x-dd-order-secret": "order-secret-123" };
+  const fx = (f: string) => readFileSync(new URL(`./fixtures/${f}`, import.meta.url)).toString("base64");
+  let ok = true, info: string[] = [];
+  for (const [f, kind] of [["photo.heic", "girl_hijab"], ["photo.webp", "girl"], ["photo.avif", "boy"], ["photo-exif-rotated.jpg", "girl"]] as const) {
+    const ref = `FMT-${f}`.replace(/[^\w.\-#]/g, "-");
+    const r = await fn(new Request("http://x/", { method: "POST", headers: H, body: JSON.stringify({ order_ref: ref, child_name: "Zara", kind, photos: [fx(f)], consent: true }) }));
+    const b = await cb.findBuildByOrder(ref);
+    const stored = b?.photos[0] ?? "";
+    const img = stored ? decodeImage(await storage().download(stored)) : null;
+    const upright = f.includes("rotated") ? img?.width === 700 && img?.height === 900 : img?.width === 900 && img?.height === 700;
+    const good = r.status === 201 && stored.endsWith(".png") && !!upright;
+    info.push(`${f}:${r.status}${good ? "" : ` ${stored} ${img?.width}x${img?.height}`}`);
+    ok &&= good;
+  }
+  check("HEIC, WebP, AVIF and EXIF-rotated JPEG orders become upright PNGs", ok, info.join(" "));
+  const gif = Buffer.from("GIF89a" + "x".repeat(200)).toString("base64");
+  const bad = await fn(new Request("http://x/", { method: "POST", headers: H, body: JSON.stringify({ order_ref: "FMT-gif", child_name: "Zara", kind: "girl", photos: [gif], consent: true }) }));
+  const msg = ((await bad.json()) as { error: string }).error;
+  check("an unsupported file is refused with the list of formats", bad.status === 400 && /HEIC\/HEIF, WebP or AVIF/.test(msg), msg);
+  const loginFn = (await import("../netlify/functions/auth-login")).default;
+  const login = await loginFn(new Request("http://x/", { method: "POST", body: JSON.stringify({ password: "test-password" }) }));
+  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
+  const dash = (await import("../netlify/functions/builds")).default;
+  const r = await dash(new Request("http://x/", { method: "POST", headers: { cookie }, body: JSON.stringify({ action: "create", name: "Noor", kind: "girl_hijab", photos: [`data:image/heic;base64,${fx("photo.heic")}`] }) }));
+  const j = (await r.json()) as { build?: { photos: string[] } };
+  check("the dashboard accepts a HEIC photo", r.status === 201 && !!j.build?.photos[0]?.endsWith(".png"), String(r.status));
 }
 
 // ---- 6. photo retention
