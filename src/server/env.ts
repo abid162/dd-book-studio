@@ -21,6 +21,8 @@ export function env() {
     CLAUDE_MODEL: e.CLAUDE_MODEL || "claude-opus-5-5",
     N8N_BASE_URL: (e.N8N_BASE_URL ?? "").replace(/\/+$/, ""),
     N8N_WEBHOOK_SECRET: e.N8N_WEBHOOK_SECRET ?? "",
+    /** Shared secret the shop sends (X-DD-Order-Secret) to create photo orders. Empty = order API off. */
+    ORDER_API_SECRET: e.ORDER_API_SECRET ?? "",
     SUPABASE_URL: e.SUPABASE_URL ?? "",
     SUPABASE_SERVICE_KEY: e.SUPABASE_SERVICE_KEY ?? "",
     MOCK_MODE: bool(e.MOCK_MODE, true),

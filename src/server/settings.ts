@@ -5,6 +5,36 @@ import { storage } from "./storage";
 
 const PriceSchema = z.object({ input: z.number().min(0), output: z.number().min(0), cache_read: z.number().min(0), cache_write: z.number().min(0) });
 
+export const TEMPLATE_KINDS = ["boy", "girl", "girl_hijab"] as const;
+export type TemplateKind = (typeof TEMPLATE_KINDS)[number];
+
+export const BuildSettingsSchema = z.object({
+  /** Character slugs of the three locked outfit templates. */
+  templates: z.object({ boy: z.string(), girl: z.string(), girl_hijab: z.string() }),
+  /** Image candidates per round (portrait and body). */
+  candidates: z.number().int().min(1).max(4),
+  /** Portrait rounds before taking the best result. */
+  rounds: z.number().int().min(1).max(6),
+  /** Each of likeness, style and quality must reach this (0-10). */
+  min_score: z.number().min(0).max(10),
+  /** Pages rendered (generate step only) to check that the likeness holds at other angles. */
+  probe_pages: z.array(z.number().int()).max(4),
+  /** Start the 16-page run automatically once the character is ready. */
+  auto_start_run: z.boolean(),
+  /** Wait for the buyer to confirm the character before the run starts. */
+  buyer_confirm: z.boolean(),
+  /** Buyer retries allowed from the confirmation step. */
+  buyer_retries: z.number().int().min(0).max(5),
+  /** Days after a build finishes before the uploaded photos are deleted. */
+  photo_retention_days: z.number().int().min(1).max(365),
+});
+export type BuildSettings = z.infer<typeof BuildSettingsSchema>;
+export const DEFAULT_BUILD: BuildSettings = {
+  templates: { boy: "boy", girl: "zainab", girl_hijab: "zainab-hijab" },
+  candidates: 2, rounds: 3, min_score: 7, probe_pages: [11, 18],
+  auto_start_run: true, buyer_confirm: false, buyer_retries: 2, photo_retention_days: 30,
+};
+
 export const SettingsSchema = z.object({
   claude_model: z.string().min(1),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
@@ -21,6 +51,8 @@ export const SettingsSchema = z.object({
     /** Re-sends of a job that errored in n8n. */
     job_retries: z.number().int().min(0).max(10).default(3),
   }),
+  /** Character from a photo (e-orders). */
+  build: BuildSettingsSchema.default(DEFAULT_BUILD),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
@@ -35,6 +67,7 @@ export function defaultSettings(): Settings {
     max_parallel_jobs: e.MAX_PARALLEL_JOBS,
     job_spacing_seconds: e.JOB_SPACING_SECONDS,
     limits: { generate_tries: 3, comp_fixes: 3, final_reruns: 2, fallbacks: 2, page_cycles: 3, job_retries: 3 },
+    build: { ...DEFAULT_BUILD, templates: { ...DEFAULT_BUILD.templates } },
   };
 }
 
@@ -46,7 +79,7 @@ export async function getSettings(): Promise<Settings> {
   try {
     if (await storage().exists(SETTINGS_PATH)) {
       const raw = JSON.parse(new TextDecoder().decode(await storage().download(SETTINGS_PATH)));
-      s = SettingsSchema.parse({ ...s, ...raw, limits: { ...s.limits, ...(raw.limits ?? {}) }, prices: { ...s.prices, ...(raw.prices ?? {}) } });
+      s = SettingsSchema.parse({ ...s, ...raw, limits: { ...s.limits, ...(raw.limits ?? {}) }, prices: { ...s.prices, ...(raw.prices ?? {}) }, build: { ...s.build, ...(raw.build ?? {}), templates: { ...s.build.templates, ...(raw.build?.templates ?? {}) } } });
     }
   } catch (err) {
     console.warn("settings: using defaults:", (err as Error).message);

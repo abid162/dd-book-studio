@@ -1,0 +1,200 @@
+/**
+ * Characters from a photo, end to end in mock mode (no network):
+ *   npm run mock:photo
+ * Builds a Girl, a Boy and a Girl-with-hijab character from synthetic photos, checks that the outfit
+ * is locked to the template, the buyer confirmation flow, the shop order API and photo retention.
+ */
+export {};
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "dd-photo-"));
+Object.assign(process.env, {
+  MOCK_MODE: "true", ADVANCE_INLINE: "true", MOCK_ROOT: root,
+  MOCK_N8N_MIN_S: "0.1", MOCK_N8N_MAX_S: "0.3", MOCK_N8N_ERROR_RATE: process.env.MOCK_N8N_ERROR_RATE ?? "0.1",
+  MOCK_CLAUDE_ACCEPT_RATE: process.env.MOCK_CLAUDE_ACCEPT_RATE ?? "0.7",
+  MAX_PARALLEL_JOBS: "4", JOB_SPACING_SECONDS: "0",
+  APP_PASSWORD: "test-password", SESSION_SECRET: "x".repeat(40), ANTHROPIC_API_KEY: "", OPENROUTER_API_KEY: "",
+  ORDER_API_SECRET: "order-secret-123",
+});
+
+const { seedMockStorage } = await import("../src/server/mocks/seed");
+const { storage } = await import("../src/server/storage");
+const { db } = await import("../src/server/db");
+const { dispatch } = await import("../src/server/dispatcher");
+const { blank, decodeImage, encodeJpeg, encodePng, fillRect } = await import("../src/server/image");
+const { getSettings, saveSettings } = await import("../src/server/settings");
+const cb = await import("../src/server/character-build");
+const { ellipseMask, headSwapLock } = await import("../src/server/headswap");
+
+const results: Array<[string, boolean, string?]> = [];
+const check = (name: string, ok: boolean, info?: string) => { results.push([name, ok, info]); console.log(`${ok ? "PASS" : "FAIL"}  ${name}${info ? `  (${info})` : ""}`); };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+console.log("MOCK_ROOT", root);
+await seedMockStorage();
+
+// ---- templates: white background, outfit block, skin-coloured head and hands
+function figure(outfit: [number, number, number], skin: [number, number, number]) {
+  const W = 1024, H = 1536;
+  const img = blank(W, H, [255, 255, 255]);
+  fillRect(img, Math.round(W * 0.43), Math.round(H * 0.1), Math.round(W * 0.14), Math.round(H * 0.13), skin); // head
+  fillRect(img, Math.round(W * 0.35), Math.round(H * 0.25), Math.round(W * 0.3), Math.round(H * 0.45), outfit); // dress
+  fillRect(img, Math.round(W * 0.4), Math.round(H * 0.36), Math.round(W * 0.05), Math.round(H * 0.06), [255, 255, 255]); // flower
+  fillRect(img, Math.round(W * 0.3), Math.round(H * 0.45), Math.round(W * 0.05), Math.round(H * 0.05), skin); // hand
+  fillRect(img, Math.round(W * 0.38), Math.round(H * 0.7), Math.round(W * 0.24), Math.round(H * 0.22), [40, 50, 110]); // legs
+  return img;
+}
+async function addTemplate(slug: string, pronoun: "he" | "she", outfit: [number, number, number]) {
+  const full = `pipeline-assets/characters/${slug}/ref_full.png`, out = `pipeline-assets/characters/${slug}/ref_outfit.png`;
+  const { mockWrite } = await import("../src/server/storage");
+  mockWrite(full, encodePng(figure(outfit, [240, 200, 170])));
+  mockWrite(out, encodePng(figure(outfit, [255, 255, 255])));
+  await db().insertCharacter({ slug, display_name: slug.toUpperCase(), pronoun, description: `template ${slug}`, ref_full_path: full, ref_outfit_path: out });
+}
+async function photo(tag: string) {
+  const img = blank(900, 900, [200, 210, 220]);
+  fillRect(img, 270, 135, 360, 405, [150, 100, 70]); // face, darker skin than the template
+  fillRect(img, 315, 72, 270, 72, [30, 20, 15]); // hair
+  const p = `pipeline-runs/builds/uploads/${tag}/photo_1.jpg`;
+  await storage().upload(p, encodeJpeg(img, 92), "image/jpeg");
+  return p;
+}
+async function until(id: string, ok: (b: NonNullable<Awaited<ReturnType<typeof cb.getBuild>>>) => boolean, maxMs = 90_000) {
+  const t0 = Date.now();
+  for (;;) {
+    await dispatch({ allowSleep: false });
+    const b = await cb.getBuild(id);
+    if (b && ok(b)) return b;
+    if (Date.now() - t0 > maxMs) return b!;
+    await sleep(120);
+  }
+}
+
+// ---- 1. missing template fails clearly
+{
+  const b = await cb.createBuild({ name: "Sam", kind: "boy", photos: [await photo("sam")], source: "dashboard" });
+  const r = await until(b.id, (x) => x.status !== "running");
+  check("missing template fails with a setup message", r.status === "failed" && /Template character "boy"/.test(r.error ?? ""), r.error ?? r.status);
+}
+
+await addTemplate("boy", "he", [70, 110, 160]);
+await addTemplate("zainab", "she", [40, 70, 150]);
+await addTemplate("zainab-hijab", "she", [40, 70, 150]);
+
+// ---- 2. bad photo
+{
+  const p = await photo("bad-photo");
+  const b = await cb.createBuild({ name: "Lee", kind: "girl", photos: [p], source: "dashboard" });
+  const r = await until(b.id, (x) => x.status !== "running");
+  check("unusable photo is rejected before any image job", r.status === "failed" && /^Photo not usable/.test(r.error ?? "") && r.portraits.length === 0, r.error ?? "");
+}
+
+// ---- 3. girl, fully automatic
+let girlRun: string | null = null;
+{
+  const b = await cb.createBuild({ name: "Amina", kind: "girl", photos: [await photo("amina")], source: "dashboard" });
+  const r = await until(b.id, (x) => x.status !== "running");
+  check("girl build finishes and starts the book run", r.status === "done" && !!r.character_id && !!r.run_id, `${r.status} ${r.error ?? ""} flags=${r.flags.length}`);
+  girlRun = r.run_id;
+  // JPEG shifts colours by a few levels: compare within 4
+  const near = (h: string | null, want: [number, number, number]) => !!h && [1, 3, 5].every((o, k) => Math.abs(parseInt(h.slice(o, o + 2), 16) - want[k]) <= 4);
+  check("skin and hair colours are measured from the photo", near(r.measured.skin, [150, 100, 70]) && near(r.measured.hair, [30, 20, 15]), JSON.stringify(r.measured));
+  check("description is head-only and names the measured colours", r.description.includes(r.measured.skin!) && !/dress|leggings|body/i.test(r.description.replace("Wears the outfit of the reference images.", "")));
+  const c = await db().getCharacter(r.character_id!);
+  const tplOut = await storage().download("pipeline-assets/characters/zainab/ref_outfit.png");
+  const newOut = await storage().download(c!.ref_outfit_path);
+  check("outfit reference is the template's own file", Buffer.compare(Buffer.from(tplOut), Buffer.from(newOut)) === 0);
+  // outside the head zone (and hands), the full body equals the template
+  const tpl = decodeImage(await storage().download("pipeline-assets/characters/zainab/ref_full.png"));
+  const full = decodeImage(await storage().download(c!.ref_full_path));
+  const zone = ellipseMask(tpl.width, tpl.height, r.template!.zone);
+  let diff = 0, n = 0;
+  for (let y = Math.round(tpl.height * 0.3); y < tpl.height; y += 3)
+    for (let x = 0; x < tpl.width; x += 3) {
+      const i = y * tpl.width + x;
+      if (zone[i]) continue;
+      if (x > tpl.width * 0.28 && x < tpl.width * 0.37 && y > tpl.height * 0.43 && y < tpl.height * 0.52) continue; // hand
+      const p = i * 4;
+      diff += Math.abs(tpl.data[p] - full.data[p]) + Math.abs(tpl.data[p + 1] - full.data[p + 1]) + Math.abs(tpl.data[p + 2] - full.data[p + 2]);
+      n++;
+    }
+  check("outfit pixels are locked to the template", diff / n < 1, `mean diff ${(diff / n).toFixed(3)}`);
+  const zi = Math.round(tpl.height * 0.16) * tpl.width + Math.round(tpl.width * 0.5);
+  check("head area comes from the render", Math.abs(full.data[zi * 4] - tpl.data[zi * 4]) > 40);
+  check("probe pages were rendered before the run", r.probes.length === 2 && r.probes.every((p) => !!p.path || !!p.error));
+  const run = await db().getRun(r.run_id!);
+  check("the run uses the new character", run?.character_id === r.character_id && run?.status === "running");
+  const genJobs = (await db().listJobsByStatus(["queued", "sent", "running", "done", "error"])).filter((j) => j.job_name.startsWith(`cb${r.id.slice(0, 6)}_`));
+  const photoUsed = genJobs.filter((j) => ((j.payload as { input_paths: string[] }).input_paths ?? []).some((p) => p.startsWith("pipeline-runs/builds/uploads/")));
+  check("the real photo only goes to portrait jobs", photoUsed.length > 0 && photoUsed.every((j) => /_portrait_r\d+_v\d+$/.test(j.job_name)), `${photoUsed.length} jobs`);
+}
+
+// ---- 4. hijab with buyer confirmation (+ one retry)
+{
+  const s = await getSettings();
+  await saveSettings({ ...s, build: { ...s.build, buyer_confirm: true, auto_start_run: false } });
+  const b = await cb.createBuild({ name: "Maryam", kind: "girl_hijab", photos: [await photo("maryam")], source: "dashboard" });
+  let r = await until(b.id, (x) => x.status !== "running");
+  check("hijab build waits for the buyer", r.status === "awaiting_buyer" && !!r.ref_full && !r.character_id, r.status);
+  check("hijab build measures no hair and keeps it out of the prompts", r.measured.hair === null && !/Hair exactly/.test(r.log.map((l) => l.message).join("\n")));
+  await cb.buyerAction(b.id, "retry", "her eyes are a bit bigger");
+  r = await until(b.id, (x) => x.status !== "running");
+  check("a buyer retry rebuilds with the buyer's note", r.status === "awaiting_buyer" && r.buyer_retries === 1 && r.log.some((l) => /The parent says: her eyes are a bit bigger/.test(l.message)));
+  await cb.buyerAction(b.id, "confirm");
+  r = await until(b.id, (x) => x.status !== "running");
+  check("confirmed hijab build saves the character, no auto run", r.status === "done" && !!r.character_id && !r.run_id, r.status);
+  await saveSettings({ ...s, build: { ...s.build, buyer_confirm: false, auto_start_run: true } });
+}
+
+// ---- 5. shop order API
+{
+  const fn = (await import("../netlify/functions/orders")).default;
+  const photoB64 = Buffer.from(await storage().download(await photo("order"))).toString("base64");
+  const body = { order_ref: "SHOP-1001", child_name: "Yusuf", kind: "boy", photos: [`data:image/jpeg;base64,${photoB64}`], consent: true };
+  const no = await fn(new Request("http://x/", { method: "POST", body: JSON.stringify(body) }));
+  const wrong = await fn(new Request("http://x/", { method: "POST", headers: { "x-dd-order-secret": "nope" }, body: JSON.stringify(body) }));
+  const ok = await fn(new Request("http://x/", { method: "POST", headers: { "x-dd-order-secret": "order-secret-123" }, body: JSON.stringify(body) }));
+  const noConsent = await fn(new Request("http://x/", { method: "POST", headers: { "x-dd-order-secret": "order-secret-123" }, body: JSON.stringify({ ...body, order_ref: "SHOP-1002", consent: false }) }));
+  check("order API needs the secret and consent", no.status === 401 && wrong.status === 401 && ok.status === 201 && noConsent.status === 400, `${no.status} ${wrong.status} ${ok.status} ${noConsent.status}`);
+  const dup = await fn(new Request("http://x/", { method: "POST", headers: { "x-dd-order-secret": "order-secret-123" }, body: JSON.stringify(body) }));
+  check("the same order cannot start twice", dup.status === 409);
+  const b = (await cb.findBuildByOrder("SHOP-1001"))!;
+  await until(b.id, (x) => x.status !== "running");
+  const st = await fn(new Request("http://x/?ref=SHOP-1001", { headers: { "x-dd-order-secret": "order-secret-123" } }));
+  const sj = await st.json() as { status: string; preview: string[]; run_id: string | null };
+  check("order status shows previews and the run", st.status === 200 && sj.status === "done" && sj.preview.length >= 2 && !!sj.run_id, JSON.stringify({ status: sj.status, previews: sj.preview.length }));
+  const dash = (await import("../netlify/functions/builds")).default;
+  const unauth = await dash(new Request("http://x/.netlify/functions/builds"));
+  check("dashboard builds API needs the login cookie", unauth.status === 401);
+}
+
+// ---- 6. photo retention
+{
+  const done = (await cb.listBuilds()).filter((e) => e.status === "done");
+  const b = (await cb.getBuild(done[0].id))!;
+  b.finished_at = new Date(Date.now() - 40 * 86_400_000).toISOString();
+  await storage().upload(`pipeline-runs/builds/${b.id}/build.json`, new TextEncoder().encode(JSON.stringify(b)), "application/json");
+  // the index carries finished_at too
+  const idx = JSON.parse(new TextDecoder().decode(await storage().download("pipeline-runs/builds/index.json")));
+  idx.find((e: { id: string }) => e.id === b.id).finished_at = b.finished_at;
+  await storage().upload("pipeline-runs/builds/index.json", new TextEncoder().encode(JSON.stringify(idx)), "application/json");
+  const n = await cb.purgeOldPhotos();
+  const after = (await cb.getBuild(b.id))!;
+  check("buyer photos are deleted after the retention period", n >= 1 && after.photos_deleted && !(await storage().exists(b.photos[0])));
+}
+
+// ---- 7. head swap lock refuses a render that moved the body
+{
+  const tpl = figure([40, 70, 150], [240, 200, 170]);
+  const moved = blank(tpl.width, tpl.height, [255, 255, 255]);
+  fillRect(moved, 100, 900, 300, 300, [200, 30, 30]);
+  const res = headSwapLock({ template: tpl, render: moved, zone: { cx: 0.5, cy: 0.17, rx: 0.2, ry: 0.15 } });
+  check("a render that changed the body is not used", !res.stats.aligned && Buffer.compare(Buffer.from(res.image.data), Buffer.from(tpl.data)) === 0, JSON.stringify(res.stats));
+}
+
+void girlRun;
+const failed = results.filter((r) => !r[1]);
+console.log(`\n${results.length - failed.length}/${results.length} passed`);
+process.exit(failed.length ? 1 : 0);

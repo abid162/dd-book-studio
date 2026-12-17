@@ -9,6 +9,7 @@ import { getSettings } from "./settings";
 import { ACTION_STEPS, WAITING_STEPS, publicPayload } from "./state-machine";
 import { triggerAdvance } from "./trigger";
 import { mockN8nTick } from "./mocks/n8n-mock";
+import { advanceBuilds, purgeOldPhotos } from "./character-build";
 import type { Job } from "./types";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -16,7 +17,7 @@ const MAX_SENDS_PER_INVOCATION = 3;
 /** Re-kick pages that look stuck (e.g. a background function died) after this long. */
 const RECOVER_MS = 5 * 60_000;
 
-export interface DispatchReport { timedOut: string[]; sent: string[]; advanced: string[]; mockFinished: number }
+export interface DispatchReport { timedOut: string[]; sent: string[]; advanced: string[]; mockFinished: number; builds?: string[]; photosPurged?: number }
 
 export async function dispatch(opts: { allowSleep?: boolean; budgetMs?: number } = {}): Promise<DispatchReport> {
   const started = Date.now();
@@ -102,6 +103,14 @@ export async function dispatch(opts: { allowSleep?: boolean; budgetMs?: number }
         await triggerAdvance(run.id, pr.page);
       }
     }
+  }
+
+  // 4. characters being built from a photo, and the photo retention rule
+  try {
+    report.builds = await advanceBuilds();
+    report.photosPurged = await purgeOldPhotos();
+  } catch (err) {
+    console.error("character builds:", (err as Error).message);
   }
   return report;
 }

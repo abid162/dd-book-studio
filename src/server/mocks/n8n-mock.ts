@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { env } from "../env";
 import { db, tick } from "../db";
 import { mockCopy, mockFsPath, mockWrite } from "../storage";
-import { decodeImage, encodePng, labelImage, resize, type RGBA } from "../image";
+import { decodeImage, encodePng, fillRect, labelImage, resize, type RGBA } from "../image";
 import type { Job } from "../types";
 
 interface Pending { job_name: string; due_at: number; fail: boolean }
@@ -73,6 +73,8 @@ function runMockJob(job: Job) {
       const inputs = pl.input_paths as string[];
       const [w, h] = String(pl.size).split("x").map(Number);
       const out = labelImage(resize(load(inputs[0]), w, h), ["MOCK GENERATE", tag(job), `${inputs.length} INPUTS`]);
+      // character builds: the "new head" is a brown block where the template's head is
+      if (/_body_r\d+_v\d+$/.test(job.job_name)) fillRect(out, Math.round(w * 0.42), Math.round(h * 0.1), Math.round(w * 0.16), Math.round(h * 0.12), [120, 80, 60]);
       const path = `${pl.output_prefix}.png`;
       mockWrite(path, encodePng(out));
       return { outputs: [{ path, kind: "image" }] };

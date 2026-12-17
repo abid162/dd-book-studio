@@ -9,6 +9,11 @@ interface S {
   claude_model: string; effort: string; prices: Record<string, ModelPrice>;
   max_parallel_jobs: number; job_spacing_seconds: number;
   limits: { generate_tries: number; comp_fixes: number; final_reruns: number; fallbacks: number; page_cycles: number; job_retries: number };
+  build: {
+    templates: { boy: string; girl: string; girl_hijab: string };
+    candidates: number; rounds: number; min_score: number; probe_pages: number[];
+    auto_start_run: boolean; buyer_confirm: boolean; buyer_retries: number; photo_retention_days: number;
+  };
 }
 
 export default function Settings() {
@@ -60,6 +65,24 @@ export default function Settings() {
           {lim("fallbacks", "Fallbacks")}
           {lim("page_cycles", "Rounds per page")}
           {lim("job_retries", "n8n error retries")}
+        </div>
+      </Section>
+      <Section title="Characters from photos" desc="The three locked outfit templates (character slugs), how hard Claude works on the likeness, and what happens when a character is ready.">
+        <div className="grid gap-4 sm:grid-cols-3">
+          {(["boy", "girl", "girl_hijab"] as const).map((k) => (
+            <div key={k}><label className="label" htmlFor={`tpl-${k}`}>{k === "girl_hijab" ? "Girl with hijab" : k === "boy" ? "Boy" : "Girl"} template</label>
+              <input id={`tpl-${k}`} className="input" value={s.build.templates[k]} onChange={(e) => setS({ ...s, build: { ...s.build, templates: { ...s.build.templates, [k]: e.target.value.trim() } } })} /></div>
+          ))}
+        </div>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {([["candidates", "Candidates per try"], ["rounds", "Rounds"], ["min_score", "Pass score (0-10)"], ["buyer_retries", "Buyer retries"], ["photo_retention_days", "Delete photos after (days)"]] as const).map(([k, label]) => (
+            <div key={k}><label className="label" htmlFor={`b-${k}`}>{label}</label><input id={`b-${k}`} type="number" min={0} className="input num" value={s.build[k]} onChange={(e) => setS({ ...s, build: { ...s.build, [k]: num(e.target.value) } })} /></div>
+          ))}
+          <div><label className="label" htmlFor="b-probe">Test pages</label><input id="b-probe" className="input num" value={s.build.probe_pages.join(", ")} onChange={(e) => setS({ ...s, build: { ...s.build, probe_pages: e.target.value.split(/[ ,]+/).filter(Boolean).map(Number).filter((n) => !Number.isNaN(n)) } })} /></div>
+        </div>
+        <div className="mt-4 flex flex-wrap gap-6 text-[14px]">
+          <label className="inline-flex items-center gap-2"><input type="checkbox" checked={s.build.auto_start_run} onChange={(e) => setS({ ...s, build: { ...s.build, auto_start_run: e.target.checked } })} />Start the book automatically</label>
+          <label className="inline-flex items-center gap-2"><input type="checkbox" checked={s.build.buyer_confirm} onChange={(e) => setS({ ...s, build: { ...s.build, buyer_confirm: e.target.checked } })} />Buyer confirms the character first</label>
         </div>
       </Section>
       <Section title="Prices" desc="USD per million tokens. Used to work out the cost shown on runs and pages.">

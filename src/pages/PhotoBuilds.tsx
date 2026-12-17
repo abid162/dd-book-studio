@@ -1,0 +1,215 @@
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { age, api, fmtUsd, uploadTo } from "../lib/api";
+import { Badge, Collapsible, EmptyState, ErrorBox, Modal, PageHeader, Skeleton } from "../components/ui";
+import { ArrowLeft, Camera, Flag, ImageIcon, Plus, RotateCcw, Upload } from "lucide-react";
+
+type Kind = "boy" | "girl" | "girl_hijab";
+const KIND_LABEL: Record<Kind, string> = { boy: "Boy", girl: "Girl", girl_hijab: "Girl with hijab" };
+const KIND_HINT: Record<Kind, string> = {
+  boy: "Face, hair and skin tone from the photo, the book boy's outfit.",
+  girl: "Face, hair and skin tone from the photo, Zainab's outfit.",
+  girl_hijab: "Face and skin tone from the photo, Zainab's hijab and outfit.",
+};
+const STEP_LABEL: Record<string, string> = {
+  analyze: "Checking photo", template: "Loading template", portrait: "Drawing portraits", review_portrait: "Drawing portraits",
+  body: "Fitting the outfit", review_body: "Fitting the outfit", probe: "Test pages", review_probe: "Test pages",
+  confirm: "Buyer confirmation", store: "Saving character", review_store: "Saving character", done: "Done", failed: "Failed",
+};
+
+interface Entry { id: string; name: string; kind: Kind; status: string; step: string; order_ref: string | null; created_at: string; finished_at: string | null }
+interface Scores { likeness: number; style: number; quality: number }
+interface Candidate { job: string; path?: string; locked_path?: string; mask_path?: string; page?: number; scores?: Scores; problems?: string[]; error?: string; stats?: Record<string, number | boolean> }
+interface Build extends Entry {
+  photos: string[]; photos_deleted: boolean; description: string; measured: { skin: string | null; hair: string | null };
+  round: number; portraits: Candidate[]; portrait: string | null; portrait_scores: Scores | null; bodies: Candidate[];
+  ref_full: string | null; ref_outfit: string | null; body_scores: Scores | null; probes: Candidate[]; flags: string[];
+  character_id: string | null; run_id: string | null; error: string | null; cost_usd: number; log: Array<{ at: string; message: string }>;
+  template: { slug: string; full: string } | null; buyer_retries: number;
+}
+
+export default function PhotoBuilds() {
+  const q = useQuery({ queryKey: ["builds"], queryFn: () => api<{ builds: Entry[] }>("builds"), refetchInterval: 5_000 });
+  const [open, setOpen] = useState(false);
+  const list = q.data?.builds ?? [];
+  const add = <button className="btn-primary" onClick={() => setOpen(true)}><Plus className="size-4" aria-hidden="true" />From a photo</button>;
+  return (
+    <div>
+      <PageHeader title="Characters from photos" meta={<span>A buyer's photo becomes a book character in the book's outfit. Shop orders appear here too.</span>} actions={add} />
+      <ErrorBox error={q.error} />
+      {q.isLoading ? <Skeleton className="h-40" /> : list.length === 0 ? (
+        <div className="card">
+          <EmptyState icon={<Camera className="size-5" />} title="No photo characters yet" action={add}>
+            Upload a clear photo of a child's face and choose Boy, Girl or Girl with hijab. Claude checks the photo, draws the child in the book's style, fits the head on the locked outfit and tests two pages before the book starts.
+          </EmptyState>
+        </div>
+      ) : (
+        <div className="card divide-y divide-ink-700">
+          {list.map((b) => (
+            <Link key={b.id} to={`/photo/${b.id}`} className="flex items-center gap-4 px-5 py-4 transition-colors duration-150 hover:bg-ink-800">
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-semibold">{b.name.toUpperCase()} <span className="font-normal text-ink-400">· {KIND_LABEL[b.kind]}</span></p>
+                <p className="mt-0.5 text-[12px] text-ink-400">{b.order_ref ? `Order ${b.order_ref} · ` : ""}{age(b.created_at)} ago</p>
+              </div>
+              <span className="hidden text-[13px] text-ink-300 sm:inline">{STEP_LABEL[b.step] ?? b.step}</span>
+              <Badge value={b.status === "awaiting_buyer" ? "needs_human" : b.status} />
+            </Link>
+          ))}
+        </div>
+      )}
+      {open && <NewBuild onClose={() => setOpen(false)} />}
+    </div>
+  );
+}
+
+function NewBuild({ onClose }: { onClose: () => void }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState<Kind>("girl");
+  const [photo, setPhoto] = useState<File | null>(null);
+  const m = useMutation({
+    mutationFn: async () => {
+      if (!photo) throw new Error("Choose a photo.");
+      const ext = photo.type === "image/png" ? "png" : "jpg";
+      if (!["image/png", "image/jpeg"].includes(photo.type)) throw new Error("The photo must be a JPEG or PNG.");
+      const { uploads } = await api("builds", { json: { action: "upload-urls", count: 1, ext } });
+      await uploadTo(uploads[0], photo);
+      return api<{ build: Build }>("builds", { json: { action: "create", name, kind, photo_paths: [uploads[0].path] } });
+    },
+    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["builds"] }); onClose(); window.location.assign(`/photo/${r.build.id}`); },
+  });
+  return (
+    <Modal title="New character from a photo" onClose={onClose}>
+      <div className="space-y-5">
+        <div>
+          <label className="label" htmlFor="child-name">Child's name (printed on the cover)</label>
+          <input id="child-name" className="input uppercase" value={name} onChange={(e) => setName(e.target.value)} placeholder="AMINA" maxLength={24} />
+        </div>
+        <fieldset>
+          <legend className="label">Outfit</legend>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {(Object.keys(KIND_LABEL) as Kind[]).map((k) => (
+              <label key={k} className={`cursor-pointer rounded-lg border p-3 text-[13px] transition-colors duration-150 ${kind === k ? "border-c2-500 bg-c2-500/10" : "border-ink-600 bg-ink-800 hover:border-ink-400"}`}>
+                <input type="radio" name="kind" className="sr-only" checked={kind === k} onChange={() => setKind(k)} />
+                <span className="block font-semibold text-ink-50">{KIND_LABEL[k]}</span>
+                <span className="mt-1 block text-ink-300">{KIND_HINT[k]}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <div>
+          <span className="label">Photo of the child</span>
+          <label className={`flex h-28 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed px-3 text-center text-[12px] transition-colors duration-150 focus-within:border-c2-500 hover:border-c2-500 ${photo ? "border-ok/50 bg-ok/5 text-ink-200" : "border-ink-600 bg-ink-800 text-ink-300"}`}>
+            <input type="file" accept="image/png,image/jpeg" className="sr-only" onChange={(e) => setPhoto(e.target.files?.[0] ?? null)} />
+            <Upload className={`size-4 ${photo ? "text-ok" : "text-c2-400"}`} aria-hidden="true" />
+            <span className="max-w-full truncate">{photo ? photo.name : "A clear, well-lit photo of the face, looking at the camera"}</span>
+          </label>
+          <p className="hint">Only the face, hair and skin tone are used. The photo is deleted automatically after the retention period in Settings.</p>
+        </div>
+        <ErrorBox error={m.error} />
+        <div className="flex justify-end gap-2 border-t border-ink-700 pt-5">
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn-primary" disabled={m.isPending || !name.trim() || !photo} onClick={() => m.mutate()}>{m.isPending ? "Uploading" : "Build character"}</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+export function PhotoBuildDetail() {
+  const { id = "" } = useParams();
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["build", id], queryFn: () => api<{ build: Build; urls: Record<string, string> }>(`builds?id=${id}`), refetchInterval: 5_000 });
+  const [zoom, setZoom] = useState<string | null>(null);
+  const [noteText, setNoteText] = useState("");
+  const act = useMutation({
+    mutationFn: (action: "confirm" | "retry" | "restart") => api("builds", { json: { id, action, note: noteText || null } }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["build", id] }),
+  });
+  if (q.isLoading) return <Skeleton className="h-96" />;
+  if (!q.data) return <ErrorBox error={q.error} />;
+  const { build: b, urls } = q.data;
+  const u = (p?: string | null) => (p ? urls[p] ?? null : null);
+  const img = (p: string | null | undefined, label: string, sub?: string) => (
+    <figure className="min-w-0">
+      <button type="button" disabled={!u(p)} onClick={() => setZoom(u(p))} aria-label={`Open ${label}`}
+        className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-lg border border-ink-700 bg-white enabled:cursor-zoom-in enabled:hover:border-c2-500">
+        {u(p) ? <img src={u(p)!} alt="" className="h-full w-full object-contain" /> : <ImageIcon className="size-6 text-ink-400" aria-hidden="true" />}
+      </button>
+      <figcaption className="mt-1.5 text-[12px] text-ink-300">{label}{sub && <span className="block text-ink-400">{sub}</span>}</figcaption>
+    </figure>
+  );
+  const sc = (s?: Scores | null) => (s ? `likeness ${s.likeness} · style ${s.style} · quality ${s.quality}` : undefined);
+  return (
+    <div>
+      <PageHeader
+        back={<Link to="/photo" className="inline-flex items-center gap-1 text-[13px] text-ink-300 hover:text-ink-50"><ArrowLeft className="size-4" aria-hidden="true" />Characters from photos</Link>}
+        title={<>{b.name.toUpperCase()} <span className="font-normal text-ink-400">· {KIND_LABEL[b.kind]}</span></>}
+        meta={<span>{STEP_LABEL[b.step] ?? b.step}{b.order_ref ? ` · Order ${b.order_ref}` : ""} · round {b.round} · {fmtUsd(b.cost_usd)} Claude</span>}
+        actions={<Badge value={b.status === "awaiting_buyer" ? "needs_human" : b.status} />}
+      />
+      {b.error && <div className="mb-4 rounded-lg border border-bad/40 bg-bad/10 p-4 text-[14px] text-bad">{b.error}</div>}
+      {b.flags.length > 0 && (
+        <div className="mb-4 rounded-lg border border-warn/40 bg-warn/10 p-4 text-[13px] text-warn">
+          {b.flags.map((f, i) => <p key={i} className="flex gap-2"><Flag className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />{f}</p>)}
+        </div>
+      )}
+      <ErrorBox error={act.error} />
+      <div className="mb-6 flex flex-wrap gap-2">
+        {b.status === "awaiting_buyer" && <>
+          <button className="btn-primary" onClick={() => act.mutate("confirm")}>Looks like the child</button>
+          <input className="input max-w-sm" value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="Note for another try, e.g. her hair is longer" />
+          <button className="btn" onClick={() => act.mutate("retry")}>Try again</button>
+        </>}
+        {b.status === "failed" && !b.photos_deleted && <button className="btn" onClick={() => act.mutate("restart")}><RotateCcw className="size-4" aria-hidden="true" />Restart</button>}
+        {b.run_id && <Link className="btn" to={`/runs/${b.run_id}`}>Open the book run</Link>}
+      </div>
+
+      <section className="card mb-6 p-5">
+        <h2 className="mb-4 text-[15px] font-semibold">Result</h2>
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+          {img(b.photos_deleted ? null : b.photos[0], b.photos_deleted ? "Photo (deleted)" : "Buyer's photo")}
+          {img(b.portrait, "Portrait", sc(b.portrait_scores))}
+          {img(b.ref_full, "Full body (outfit locked)", sc(b.body_scores))}
+          {img(b.template?.full, `Template: ${b.template?.slug ?? "-"}`)}
+        </div>
+        {b.description && <p className="mt-4 text-[13px] leading-relaxed text-ink-300"><span className="text-ink-400">Look: </span>{b.description}</p>}
+        {(b.measured.skin || b.measured.hair) && (
+          <p className="mt-2 flex items-center gap-3 text-[12px] text-ink-400">
+            Measured from the photo:
+            {b.measured.skin && <span className="inline-flex items-center gap-1.5"><span className="size-3 rounded-full border border-ink-600" style={{ background: b.measured.skin }} />skin {b.measured.skin}</span>}
+            {b.measured.hair && <span className="inline-flex items-center gap-1.5"><span className="size-3 rounded-full border border-ink-600" style={{ background: b.measured.hair }} />hair {b.measured.hair}</span>}
+          </p>
+        )}
+      </section>
+
+      {b.probes.length > 0 && (
+        <section className="card mb-6 p-5">
+          <h2 className="mb-4 text-[15px] font-semibold">Test pages</h2>
+          <div className="grid grid-cols-2 gap-4 md:grid-cols-4">{b.probes.map((c) => <div key={c.job}>{img(c.path, `Page ${c.page}`, c.error ?? sc(c.scores))}</div>)}</div>
+        </section>
+      )}
+
+      {(b.portraits.length > 0 || b.bodies.length > 0) && (
+        <section className="card mb-6 p-5">
+          <h2 className="mb-4 text-[15px] font-semibold">Latest candidates</h2>
+          <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+            {b.portraits.map((c) => <div key={c.job}>{img(c.path, `Portrait ${c.job.split("_").pop()}`, c.error ?? sc(c.scores))}</div>)}
+            {b.bodies.map((c) => <div key={c.job}>{img(c.locked_path ?? c.path, `Body ${c.job.split("_").pop()}`, c.error ?? sc(c.scores) ?? (c.problems ?? []).join(" "))}</div>)}
+          </div>
+        </section>
+      )}
+
+      <section className="card p-5">
+        <Collapsible title={`Log (${b.log.length})`}>
+          <ol className="space-y-2 text-[12px]">
+            {[...b.log].reverse().map((l, i) => <li key={i} className="whitespace-pre-wrap text-ink-300"><span className="num text-ink-400">{new Date(l.at).toLocaleTimeString()}</span> {l.message}</li>)}
+          </ol>
+        </Collapsible>
+      </section>
+
+      {zoom && <Modal title="Image" onClose={() => setZoom(null)} wide><img src={zoom} alt="" className="mx-auto max-h-[75vh] bg-white object-contain" /></Modal>}
+    </div>
+  );
+}

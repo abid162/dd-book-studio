@@ -18,6 +18,31 @@ export function mockClaude(call: ClaudeCall<ToolName>): {
   };
   const notesMatch = /Human notes: (.*)/.exec(call.text);
   switch (call.tool) {
+    case "analyze_photo": {
+      const bad = call.images.some((i) => /bad-photo/.test(i.path));
+      return {
+        output: {
+          usable: !bad, problems: bad ? ["(mock) The face is too small and blurred; please upload a closer photo."] : [],
+          children_in_photo: 1, apparent_age: 6,
+          face_box: { x: 0.3, y: 0.15, w: 0.4, h: 0.45 }, skin_box: { x: 0.42, y: 0.4, w: 0.1, h: 0.08 }, hair_box: { x: 0.35, y: 0.08, w: 0.3, h: 0.08 },
+          wears_hijab: false,
+          hair: "(mock) dark brown, tight curls, chin length, middle parting", eyes: "(mock) dark brown, round", face: "(mock) round face, full cheeks, straight eyebrows, wide smile",
+          details: ["(mock) small gap between the front teeth"],
+        },
+        usage,
+      };
+    }
+    case "locate_head":
+      return { output: { zone: { cx: 0.5, cy: 0.17, rx: 0.2, ry: 0.15 }, skin_box: { x: 0.46, y: 0.17, w: 0.06, h: 0.04 }, hair_box: null }, usage };
+    case "judge_character": {
+      const n = call.images.filter((i) => /^Candidate \d+/.test(i.label)).length || 1;
+      const candidates = Array.from({ length: n }, (_, k) => {
+        const good = Math.random() < env().MOCK_CLAUDE_ACCEPT_RATE;
+        return { index: k + 1, likeness: good ? 8 : 5, style: good ? 8 : 7, quality: good ? 9 : 6, problems: good ? [] : ["(mock) hair is straighter than in the photo"] };
+      });
+      const best = candidates.reduce((b, c) => (c.likeness + c.style + c.quality > b.likeness + b.style + b.quality ? c : b)).index;
+      return { output: { candidates, best, fix: "(mock) Make the curls tighter and keep the gap between the front teeth." }, usage };
+    }
     case "write_generate_prompt": {
       const pose = /Pose: (.*)/.exec(call.text)?.[1] ?? "standing, facing right";
       return {

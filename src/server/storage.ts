@@ -6,7 +6,7 @@
  * pipeline-assets/characters/<slug>/ are created by the n8n dd-store job, never by the app.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { env } from "./env";
 import { supabase } from "./db";
@@ -35,6 +35,8 @@ export interface Storage {
   signedUrl(path: string, seconds?: number): Promise<string>;
   signedUrls(paths: string[], seconds?: number): Promise<Record<string, string>>;
   signedUploadUrl(path: string): Promise<SignedUpload>;
+  /** Delete files (only under pipeline-runs/). Missing files are ignored. */
+  remove(paths: string[]): Promise<void>;
 }
 
 export function contentTypeFor(path: string) {
@@ -83,6 +85,13 @@ class MockStorage implements Storage {
     return new Uint8Array(readFileSync(p));
   }
   async upload(path: string, bytes: Uint8Array) { assertWritable(path); mockWrite(path, bytes); }
+  async remove(paths: string[]) {
+    for (const path of paths) {
+      assertWritable(path);
+      const p = mockFsPath(path);
+      if (existsSync(p)) rmSync(p);
+    }
+  }
   async exists(path: string) { return existsSync(mockFsPath(path)); }
   async signedUrl(path: string, seconds = 3600) {
     const exp = Math.floor(Date.now() / 1000) + seconds;
@@ -116,6 +125,18 @@ class SupabaseStorage implements Storage {
     const { bucket, key } = splitPath(path);
     const { error } = await supabase().storage.from(bucket).upload(key, bytes, { contentType, upsert: true });
     if (error) throw new Error(`upload ${path}: ${error.message}`);
+  }
+  async remove(paths: string[]) {
+    const byBucket = new Map<string, string[]>();
+    for (const p of paths) {
+      assertWritable(p);
+      const { bucket, key } = splitPath(p);
+      byBucket.set(bucket, [...(byBucket.get(bucket) ?? []), key]);
+    }
+    for (const [bucket, keys] of byBucket) {
+      const { error } = await supabase().storage.from(bucket).remove(keys);
+      if (error) throw new Error(`remove ${bucket}: ${error.message}`);
+    }
   }
   async exists(path: string) {
     const { bucket, key } = splitPath(path);

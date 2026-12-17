@@ -10,6 +10,7 @@
     "embed": "node scripts/embed-prompts.mjs",
     "mock:seed": "tsx scripts/mock-seed.ts",
     "mock:e2e": "tsx scripts/mock-e2e.ts",
+    "mock:photo": "npm run embed && tsx scripts/photo-e2e.ts",
     "dev": "npm run embed && npm run mock:seed -- --if-missing && netlify dev",
     "dev:vite": "vite",
     "build": "npm run embed && tsc -p tsconfig.json --noEmit && vite build",
