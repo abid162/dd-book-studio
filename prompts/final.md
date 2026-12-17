@@ -1,6 +1,6 @@
 Image 1 is a finished page of a 3D-animated children's picture book. Re-render image 1 as a clean, print-quality final illustration. This is a finishing pass, not a redesign.
 
-Keep EVERYTHING in image 1 exactly as it is: the same composition, framing, camera, every character's position, pose, size and expression, the background, props, colours and lighting. Do not add, remove, move or restyle anything. Do not add any text.
+Keep EVERYTHING in image 1 exactly as it is: the same composition, framing, camera, every character's position, pose, size and expression, the background, props, colours and lighting. Do not add, remove, move or restyle anything. Do not zoom, crop or shift the picture, and leave empty sky empty: no new clouds, trees or objects. Do not add any text.
 
 Fix only technical finishing problems: clean up any cut-out edges, white or pale fringes around hair and outlines, jagged or stair-stepped contours, blurry patches and blending seams, so every character sits naturally in the scene with consistent lighting, contact shadows and soft anti-aliased edges.
 

@@ -7,7 +7,7 @@ import { bookConfig } from "./config";
 import { getSettings } from "./settings";
 import { isPng } from "./image";
 import { triggerAdvance } from "./trigger";
-import { enqueueFallback, jobMeta, latestJob, logEvent, maybeFinishRun, parseTag, publicPayload, enqueueFinal, enqueue } from "./state-machine";
+import { enqueueFallback, jobMeta, latestJob, logEvent, maskPathFor, maybeFinishRun, parseTag, publicPayload, enqueueFinal, enqueue } from "./state-machine";
 import { CHILD_PAGES, COVER_PAGE, DEFAULT_RUN_PAGES, type Character, type Job, type PageRun } from "./types";
 import { MODELS } from "../lib/pricing";
 
@@ -197,11 +197,15 @@ export async function assemblyManifest(runId: string) {
   const character = run.character_id ? await db().getCharacter(run.character_id) : null;
   const prs = (await db().listPageRuns(runId)).filter((p) => p.final_approved && p.current_final_path);
   const cfg = bookConfig();
-  const urls = await storage().signedUrls([cfg.source_pdf, ...prs.map((p) => p.current_final_path!)]);
+  const maskPaths = prs.map((p) => maskPathFor(p.current_final_path!)).filter((p): p is string => !!p);
+  const urls = await storage().signedUrls([cfg.source_pdf, ...prs.map((p) => p.current_final_path!), ...maskPaths]);
   const upload = await storage().signedUploadUrl(`pipeline-runs/runs/${runId}/book.pdf`);
   return {
     source_pdf_url: urls[cfg.source_pdf],
-    finals: prs.map((p) => ({ page: p.page, url: urls[p.current_final_path!] })),
+    finals: prs.map((p) => {
+      const mp = maskPathFor(p.current_final_path!);
+      return { page: p.page, url: urls[p.current_final_path!], ...(mp && urls[mp] ? { mask_url: urls[mp] } : {}) };
+    }),
     upload,
     file_name: `The Well ${titleCase(character?.display_name ?? "Child")} Built - ${run.name}.pdf`,
   };
