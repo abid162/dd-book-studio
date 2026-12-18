@@ -14,7 +14,7 @@ const KIND_HINT: Record<Kind, string> = {
   girl_hijab: "Face and skin tone from the photo, Zainab's hijab and outfit.",
 };
 const STEP_LABEL: Record<string, string> = {
-  analyze: "Checking photo", template: "Loading template", portrait: "Drawing portraits", review_portrait: "Drawing portraits",
+  enhance: "Enhancing photo", review_enhance: "Enhancing photo", analyze: "Checking photo", template: "Loading template", portrait: "Drawing portraits", review_portrait: "Drawing portraits",
   body: "Fitting the outfit", review_body: "Fitting the outfit", probe: "Test pages", review_probe: "Test pages",
   confirm: "Waiting for your approval", store: "Saving character", review_store: "Saving character", done: "Done", failed: "Failed",
 };
@@ -24,7 +24,7 @@ interface Scores { likeness: number; style: number; quality: number }
 interface Candidate { job: string; path?: string; locked_path?: string; mask_path?: string; page?: number; scores?: Scores; problems?: string[]; error?: string; stats?: Record<string, number | boolean> }
 interface Build extends Entry {
   source: "dashboard" | "order" | "template";
-  photos: string[]; photos_deleted: boolean; description: string; measured: { skin: string | null; hair: string | null };
+  photos: string[]; photos_original?: string[]; photos_deleted: boolean; description: string; measured: { skin: string | null; hair: string | null };
   round: number; portraits: Candidate[]; portrait: string | null; portrait_scores: Scores | null; bodies: Candidate[];
   ref_full: string | null; ref_outfit: string | null; body_scores: Scores | null; probes: Candidate[]; flags: string[];
   character_id: string | null; run_id: string | null; error: string | null; cost_usd: number; log: Array<{ at: string; message: string }>;
@@ -146,8 +146,15 @@ export function PhotoBuildDetail() {
   const [noteText, setNoteText] = useState("");
   const act = useMutation({
     mutationFn: (action: "confirm" | "retry" | "restart") => api("builds", { json: { id, action, note: noteText || null } }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["build", id] }),
+    // show the new state at once (the server answers with the updated build), then refetch the signed URLs
+    onSuccess: (r: { build: Build }) => {
+      qc.setQueryData(["build", id], (old: { build: Build; urls: Record<string, string> } | undefined) => (old ? { ...old, build: r.build } : old));
+      qc.invalidateQueries({ queryKey: ["build", id] });
+    },
   });
+  const busy = act.isPending;
+  const settingsQ = useQuery({ queryKey: ["settings"], queryFn: () => api<{ settings: { build: { auto_start_run: boolean } } }>("settings") });
+  const autoStart = settingsQ.data?.settings.build.auto_start_run ?? true;
   if (q.isLoading) return <Skeleton className="h-96" />;
   if (!q.data) return <ErrorBox error={q.error} />;
   const { build: b, urls } = q.data;
@@ -179,13 +186,16 @@ export function PhotoBuildDetail() {
       <ErrorBox error={act.error} />
       <div className="mb-6 flex flex-wrap gap-2">
         {b.status === "awaiting_review" && <>
-          <button className="btn-primary" onClick={() => act.mutate("confirm")}>{b.source === "template" ? "Approve and save the template" : "Approve and start the book"}</button>
+          <button className="btn-primary" disabled={busy} onClick={() => act.mutate("confirm")}>{busy && act.variables === "confirm" ? "Approving…" : b.source === "template" ? "Approve and save the template" : autoStart ? "Approve and start the book" : "Approve and save to Characters"}</button>
           <input className="input max-w-sm" value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="What to change, e.g. her curls are tighter in the photo" />
-          <button className="btn" onClick={() => act.mutate("retry")}>Try again</button>
+          <button className="btn" disabled={busy} onClick={() => act.mutate("retry")}>{busy && act.variables === "retry" ? "Starting…" : "Try again"}</button>
         </>}
         {b.status === "failed" && /Template character "/.test(b.error ?? "") && <MakeBoyTemplate />}
-        {b.status === "failed" && !b.photos_deleted && <button className="btn" onClick={() => act.mutate("restart")}><RotateCcw className="size-4" aria-hidden="true" />Restart</button>}
+        {b.status === "failed" && !b.photos_deleted && <button className="btn" disabled={busy} onClick={() => act.mutate("restart")}><RotateCcw className="size-4" aria-hidden="true" />Restart</button>}
         {b.run_id && <Link className="btn" to={`/runs/${b.run_id}`}>Open the book run</Link>}
+        {b.status === "running" && (b.step === "store" || b.step === "review_store") && (
+          <p className="self-center text-[13px] text-ink-300">Approved. n8n (dd-store) is copying the two images into the characters folder; this page updates by itself, usually within a minute or two.</p>
+        )}
       </div>
 
       <section className="card mb-6 p-5">
@@ -195,7 +205,7 @@ export function PhotoBuildDetail() {
             {img(b.ref_full, "Full body", sc(b.body_scores))}
             {img(b.ref_outfit, "Outfit")}
           </> : <>
-            {img(b.photos_deleted ? null : b.photos[0], b.photos_deleted ? "Photo (deleted)" : "Buyer's photo")}
+            {img(b.photos_deleted ? null : b.photos[0], b.photos_deleted ? "Photo (deleted)" : b.photos_original && b.photos_original[0] !== b.photos[0] ? "Buyer's photo (enhanced)" : "Buyer's photo")}
             {img(b.portrait, "Portrait", sc(b.portrait_scores))}
             {img(b.ref_full, "Full body (outfit locked)", sc(b.body_scores))}
             {img(b.template?.full, `Template: ${b.template?.slug ?? "-"}`)}

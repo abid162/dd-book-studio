@@ -34,7 +34,7 @@ import { fill, generatePrompt } from "./prompts";
 import { PROMPTS } from "./generated/prompts";
 import type { Character, Job } from "./types";
 
-export const BUILD_STEPS = ["tpl_full", "analyze", "template", "portrait", "review_portrait", "body", "review_body", "probe", "review_probe", "confirm", "store", "review_store", "done", "failed"] as const;
+export const BUILD_STEPS = ["tpl_full", "enhance", "review_enhance", "analyze", "template", "portrait", "review_portrait", "body", "review_body", "probe", "review_probe", "confirm", "store", "review_store", "done", "failed"] as const;
 export type BuildStep = (typeof BUILD_STEPS)[number];
 export type BuildStatus = "running" | "awaiting_review" | "done" | "failed";
 
@@ -65,6 +65,10 @@ export interface Build {
   source: "dashboard" | "order" | "template";
   order_ref: string | null;
   photos: string[];
+  /** Photos as uploaded, when a small one was replaced by its enhanced version (kept for retention deletion). */
+  photos_original?: string[];
+  /** One-pass enhancement jobs for photos below ENHANCE_BELOW px (no retries). */
+  enhance?: Candidate[];
   photos_deleted: boolean;
   template: { slug: string; full: string; outfit: string; zone: HeadZone; skin: string | null; hair?: string | null } | null;
   analysis: ToolOutput<"analyze_photo"> | null;
@@ -158,7 +162,7 @@ export async function createBuild(d: NewBuild): Promise<Build> {
   const tpl = d.source === "template";
   const b: Build = {
     id: randomUUID(), created_at: now(), updated_at: now(), finished_at: null,
-    status: "running", step: tpl ? "tpl_full" : "analyze", kind: d.kind, name: d.name.trim(), source: d.source, order_ref: d.order_ref ?? null,
+    status: "running", step: tpl ? "tpl_full" : "enhance", kind: d.kind, name: d.name.trim(), source: d.source, order_ref: d.order_ref ?? null,
     photos: d.photos, photos_deleted: false, template: null, analysis: null, measured: { skin: null, hair: null }, description: "",
     round: 1, body_tries: 0, probe_rounds: 0, photo_free: false, history: [], fix: "", review_note: null, review_retries: 0,
     portraits: [], portrait: null, portrait_scores: null, bodies: [], ref_full: null, ref_outfit: null, body_scores: null, probes: [],
@@ -219,6 +223,8 @@ async function step(b: Build, s: Settings): Promise<boolean> {
   const cfg = s.build;
   switch (b.step) {
     case "tpl_full": return enqueueTemplateFull(b, s);
+    case "enhance": return enqueueEnhance(b);
+    case "review_enhance": return reviewEnhance(b);
     case "analyze": return analyze(b, s);
     case "template": return loadTemplate(b, s);
     case "portrait": return enqueuePortraits(b, cfg);
@@ -235,6 +241,46 @@ async function step(b: Build, s: Settings): Promise<boolean> {
     case "review_store": return finishStore(b, s);
     default: return false;
   }
+}
+
+// ---------------------------------------------------------------- enhance (small photos)
+/** Photos with a shorter side below this get one image-model pass to restore detail before anything else. */
+export const ENHANCE_BELOW = 400;
+const ENHANCE_PROMPT = "Restore and upscale this photo of a child to a sharp, clean, high-resolution photo. Keep it a real photograph and keep everything exactly the same: the child's face, identity, features, expression, skin tone, hair style, hair colour, clothes, pose, framing and background. Only remove blur, noise, pixelation and compression artifacts. Do not stylise, beautify, smooth the skin, or change any feature. No text.";
+
+async function enqueueEnhance(b: Build): Promise<boolean> {
+  b.enhance = [];
+  for (let k = 0; k < b.photos.length; k++) {
+    const img = decodeImage(await storage().download(b.photos[k]));
+    if (Math.min(img.width, img.height) >= ENHANCE_BELOW) continue;
+    const r = img.width / img.height;
+    const size = r > 1.2 ? "1536x1024" : r < 0.83 ? "1024x1536" : "1024x1024";
+    const c = await enqueueGen(b, `enhance_p${k + 1}`, { size, input_paths: [b.photos[k]], prompt: ENHANCE_PROMPT });
+    b.enhance.push({ ...c, page: k + 1 });
+    note(b, `Photo ${k + 1} is small (${img.width}x${img.height} px); one enhancement pass queued before the photo check.`);
+  }
+  b.step = b.enhance.length ? "review_enhance" : "analyze";
+  return !b.enhance.length;
+}
+
+/** Single run: a failed enhancement is not retried; the build carries on with the original photo. */
+async function reviewEnhance(b: Build): Promise<boolean> {
+  for (const c of b.enhance ?? []) {
+    if (c.path || c.error) continue;
+    const j = await db().getJobByName(c.job);
+    if (!j || !["done", "error"].includes(j.status)) return false;
+    const out = j.status === "done" ? imageOut(j) : null;
+    if (out) c.path = out; else c.error = j.result?.error ?? "no image in the result";
+  }
+  const photos = [...b.photos];
+  for (const c of b.enhance ?? []) {
+    const k = (c.page ?? 1) - 1;
+    if (c.path) { photos[k] = c.path; note(b, `Photo ${k + 1} enhanced (${c.job}); the build uses the enhanced photo.`); }
+    else note(b, `Enhancing photo ${k + 1} failed (${c.error}); carrying on with the original photo.`);
+  }
+  if (photos.some((p, k) => p !== b.photos[k])) { b.photos_original = b.photos; b.photos = photos; }
+  b.step = "analyze";
+  return true;
 }
 
 // ---------------------------------------------------------------- analyze
@@ -781,7 +827,7 @@ export async function purgeOldPhotos(): Promise<number> {
     if (e.photos_deleted || !e.finished_at || Date.parse(e.finished_at) > cutoff) continue;
     const b = await getBuild(e.id);
     if (!b) continue;
-    await storage().remove(b.photos);
+    await storage().remove([...new Set([...b.photos, ...(b.photos_original ?? [])])]);
     b.photos_deleted = true;
     note(b, `Buyer photo${b.photos.length === 1 ? "" : "s"} deleted after ${s.build.photo_retention_days} days.`);
     await save(b);
@@ -793,7 +839,7 @@ export async function purgeOldPhotos(): Promise<number> {
 /** Every storage path a build shows in the dashboard (for signed URLs). */
 export function buildPaths(b: Build): string[] {
   const p = [
-    ...(b.photos_deleted ? [] : b.photos), b.template?.full, b.template?.outfit, b.portrait, b.ref_full, b.ref_outfit,
+    ...(b.photos_deleted ? [] : [...b.photos, ...(b.photos_original ?? [])]), b.template?.full, b.template?.outfit, b.portrait, b.ref_full, b.ref_outfit,
     ...b.portraits.map((c) => c.path), ...b.bodies.flatMap((c) => [c.path, c.locked_path, c.mask_path]), ...b.probes.map((c) => c.path),
   ];
   return [...new Set(p.filter((x): x is string => !!x))];
