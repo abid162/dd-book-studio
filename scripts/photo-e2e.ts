@@ -256,16 +256,38 @@ let girlRun: string | null = null;
   check("the dashboard accepts a HEIC photo", r.status === 201 && !!j.build?.photos[0]?.endsWith(".png"), String(r.status));
 }
 
+// ---- 5b. a build stuck on "Saving character" (approved, but the save never ran) can be restarted
+{
+  const done = (await cb.listBuilds()).filter((e) => e.status === "done" && !e.order_ref);
+  const src = (await cb.getBuild(done[0].id))!;
+  const id = "00000000-0000-4000-8000-00000000abcd";
+  const b = { ...structuredClone(src), id, name: "Stuck", status: "running" as const, step: "store" as const, store_job: null, character_id: null, slug: null, run_id: null, finished_at: null, updated_at: new Date(Date.now() - 10 * 60_000).toISOString(), log: [] };
+  await db().upsertBuild({ id, name: b.name, kind: b.kind, status: b.status, step: b.step, order_ref: null, created_at: b.created_at, updated_at: b.updated_at, finished_at: null, photos_deleted: false, data: b });
+  check("a build approved more than 3 minutes ago but not saved counts as stuck", cb.isStuckSaving((await cb.getBuild(id))!));
+  await cb.restartBuild(id);
+  const r = await until(id, (x) => x.status !== "running");
+  check("restarting a stuck save queues dd-store and finishes the character", r.status === "done" && !!r.store_job && !!r.character_id, `${r.status} ${r.step} ${r.error ?? ""}`);
+  await pauseRuns();
+}
+
+// ---- 5c. builds saved by an older release (storage files + index.json) are imported into the table once
+{
+  const { JsonDb } = await import("../src/server/db");
+  const fresh = new JsonDb(join(root, "legacy-db"));
+  const legacy = { ...structuredClone((await cb.getBuild((await cb.listBuilds())[0].id))!), id: "00000000-0000-4000-8000-0000000legc".replace("legc", "1e9c"), name: "Legacy", status: "running", step: "store" };
+  await storage().upload(`pipeline-runs/builds/${legacy.id}/build.json`, new TextEncoder().encode(JSON.stringify(legacy)), "application/json");
+  await storage().upload("pipeline-runs/builds/index.json", new TextEncoder().encode(JSON.stringify([{ id: legacy.id, name: legacy.name, kind: legacy.kind, status: "awaiting_review", step: "confirm", order_ref: null, created_at: legacy.created_at, finished_at: null, photos_deleted: false }])), "application/json");
+  const n = await cb._importLegacyInto(fresh);
+  const row = await fresh.getBuild(legacy.id);
+  check("old builds are imported from their own build.json (not the stale index)", n === 1 && row?.status === "running" && row?.step === "store", `${n} ${row?.status} ${row?.step}`);
+}
+
 // ---- 6. photo retention
 {
   const done = (await cb.listBuilds()).filter((e) => e.status === "done");
   const b = (await cb.getBuild(done[0].id))!;
   b.finished_at = new Date(Date.now() - 40 * 86_400_000).toISOString();
-  await storage().upload(`pipeline-runs/builds/${b.id}/build.json`, new TextEncoder().encode(JSON.stringify(b)), "application/json");
-  // the index carries finished_at too
-  const idx = JSON.parse(new TextDecoder().decode(await storage().download("pipeline-runs/builds/index.json")));
-  idx.find((e: { id: string }) => e.id === b.id).finished_at = b.finished_at;
-  await storage().upload("pipeline-runs/builds/index.json", new TextEncoder().encode(JSON.stringify(idx)), "application/json");
+  await db().upsertBuild({ id: b.id, name: b.name, kind: b.kind, status: b.status, step: b.step, order_ref: b.order_ref, created_at: b.created_at, updated_at: b.updated_at, finished_at: b.finished_at, photos_deleted: b.photos_deleted, data: b });
   const n = await cb.purgeOldPhotos();
   const after = (await cb.getBuild(b.id))!;
   check("buyer photos are deleted after the retention period", n >= 1 && after.photos_deleted && !(await storage().exists(b.photos[0])));

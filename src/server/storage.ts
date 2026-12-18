@@ -123,7 +123,11 @@ class SupabaseStorage implements Storage {
   async upload(path: string, bytes: Uint8Array, contentType: string) {
     assertWritable(path);
     const { bucket, key } = splitPath(path);
-    const { error } = await supabase().storage.from(bucket).upload(key, bytes, { contentType, upsert: true });
+    const { error } = await supabase().storage.from(bucket).upload(key, bytes, {
+      contentType, upsert: true,
+      // state files (settings, caches) are rewritten in place: never let Supabase's CDN serve an old copy
+      cacheControl: contentType === "application/json" ? "0" : "3600",
+    });
     if (error) throw new Error(`upload ${path}: ${error.message}`);
   }
   async remove(paths: string[]) {

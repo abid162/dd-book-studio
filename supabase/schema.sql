@@ -62,12 +62,30 @@ create table if not exists agent_log (
   created_at timestamptz default now()
 );
 
+-- Characters built from a photo: one row per build, the whole build state in data.
+create table if not exists studio_builds (
+  id uuid primary key,
+  name text not null,
+  kind text not null,
+  status text not null,
+  step text not null,
+  order_ref text,
+  created_at timestamptz not null,
+  updated_at timestamptz not null,
+  finished_at timestamptz,
+  photos_deleted boolean not null default false,
+  data jsonb not null
+);
+create index if not exists studio_builds_status_idx on studio_builds (status, created_at);
+create index if not exists studio_builds_order_idx on studio_builds (order_ref);
+
 -- Only the server (service key) and n8n (service key) touch these tables: RLS on, no public policies.
 alter table studio_characters enable row level security;
 alter table runs enable row level security;
 alter table page_runs enable row level security;
 alter table jobs enable row level security;
 alter table agent_log enable row level security;
+alter table studio_builds enable row level security;
 
 create index if not exists jobs_status_idx on jobs (status, created_at);
 create index if not exists jobs_run_page_idx on jobs (run_id, page, created_at);

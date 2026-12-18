@@ -12,6 +12,14 @@ import type { AgentLog, Character, Job, JobStatus, PageRun, Run } from "./types"
 /** The Supabase project also holds the old image lab's own `characters` table, so ours is prefixed. */
 export const CHARACTERS_TABLE = "studio_characters";
 
+/** Characters built from a photo: one row per build, the whole state in `data` (see character-build.ts). */
+export const BUILDS_TABLE = "studio_builds";
+export interface BuildRow {
+  id: string; name: string; kind: string; status: string; step: string; order_ref: string | null;
+  created_at: string; updated_at: string; finished_at: string | null; photos_deleted: boolean; data: unknown;
+}
+export type BuildSummary = Omit<BuildRow, "data">;
+
 export type NewCharacter = Omit<Character, "id" | "created_at">;
 export type NewRun = Omit<Run, "id" | "created_at" | "cost_usd" | "status"> & { status?: Run["status"] };
 export type NewJob = Pick<Job, "run_id" | "page" | "kind" | "job_name" | "payload">;
@@ -49,6 +57,12 @@ export interface Db {
   /** Mark still-queued jobs of a page as error (used by Reset page). */
   cancelQueuedJobs(runId: string, page: number, reason: string): Promise<number>;
 
+  getBuild(id: string): Promise<BuildRow | null>;
+  upsertBuild(row: BuildRow): Promise<void>;
+  /** Newest first. */
+  listBuilds(f: { status?: string; order_ref?: string; limit?: number }): Promise<BuildSummary[]>;
+  countBuilds(): Promise<number>;
+
   insertLog(l: NewLog): Promise<void>;
   listLogs(runId: string, page?: number, limit?: number): Promise<AgentLog[]>;
   sumCost(runId: string): Promise<number>;
@@ -64,6 +78,7 @@ interface JsonShape {
   page_runs: PageRun[];
   jobs: Job[];
   agent_log: AgentLog[];
+  builds?: BuildRow[];
   seq: number;
 }
 
@@ -197,6 +212,22 @@ export class JsonDb implements Db {
     });
   }
 
+  async getBuild(id: string) { return this.read((d) => (d.builds ?? []).find((b) => b.id === id) ?? null); }
+  async upsertBuild(row: BuildRow) {
+    this.tx((d) => {
+      d.builds ??= [];
+      const i = d.builds.findIndex((b) => b.id === row.id);
+      if (i >= 0) d.builds[i] = row; else d.builds.push(row);
+    });
+  }
+  async listBuilds(f: { status?: string; order_ref?: string; limit?: number }) {
+    return this.read((d) => (d.builds ?? [])
+      .filter((b) => (!f.status || b.status === f.status) && (!f.order_ref || b.order_ref === f.order_ref))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, f.limit ?? 1000)
+      .map(({ data, ...r }) => { void data; return r; }));
+  }
+  async countBuilds() { return this.read((d) => (d.builds ?? []).length); }
+
   async insertLog(l: NewLog) {
     this.tx((d) => {
       d.seq += 1;
@@ -276,6 +307,20 @@ export class SupabaseDb implements Db {
     return rows.length;
   }
 
+  async getBuild(id: string) { return must(await this.sb.from(BUILDS_TABLE).select("*").eq("id", id).maybeSingle()) as BuildRow | null; }
+  async upsertBuild(row: BuildRow) { must(await this.sb.from(BUILDS_TABLE).upsert(row, { onConflict: "id" })); }
+  async listBuilds(f: { status?: string; order_ref?: string; limit?: number }) {
+    let q = this.sb.from(BUILDS_TABLE).select("id,name,kind,status,step,order_ref,created_at,updated_at,finished_at,photos_deleted");
+    if (f.status) q = q.eq("status", f.status);
+    if (f.order_ref) q = q.eq("order_ref", f.order_ref);
+    return must(await q.order("created_at", { ascending: false }).limit(f.limit ?? 1000)) as BuildSummary[];
+  }
+  async countBuilds() {
+    const res = await this.sb.from(BUILDS_TABLE).select("id", { count: "exact", head: true });
+    if (res.error) throw new Error(res.error.message);
+    return res.count ?? 0;
+  }
+
   async insertLog(l: NewLog) { must(await this.sb.from("agent_log").insert(l)); }
   async listLogs(runId: string, page?: number, limit = 500) {
     let q = this.sb.from("agent_log").select("*").eq("run_id", runId);
@@ -288,11 +333,25 @@ export class SupabaseDb implements Db {
   }
 }
 
+/**
+ * Every Supabase call (database and storage) gives up after this long. Without it one hung request
+ * (Supabase was very slow on 18 Dec) stalls whatever awaits it forever, silently.
+ */
+export const SUPABASE_TIMEOUT_MS = 90_000;
+const fetchWithTimeout: typeof fetch = (input, init) => {
+  const t = AbortSignal.timeout(SUPABASE_TIMEOUT_MS);
+  const signal = init?.signal ? AbortSignal.any([init.signal, t]) : t;
+  return fetch(input, { ...init, signal }).catch((err) => {
+    if (t.aborted) throw new Error(`Supabase request timed out after ${SUPABASE_TIMEOUT_MS / 1000} s`);
+    throw err;
+  });
+};
+
 let sbClient: SupabaseClient | null = null;
 export function supabase(): SupabaseClient {
   const e = env();
   if (!e.SUPABASE_URL || !e.SUPABASE_SERVICE_KEY) throw new Error("SUPABASE_URL / SUPABASE_SERVICE_KEY not set");
-  sbClient ??= createClient(e.SUPABASE_URL, e.SUPABASE_SERVICE_KEY, { auth: { persistSession: false } });
+  sbClient ??= createClient(e.SUPABASE_URL, e.SUPABASE_SERVICE_KEY, { auth: { persistSession: false }, global: { fetch: fetchWithTimeout } });
   return sbClient;
 }
 
