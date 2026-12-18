@@ -24,7 +24,7 @@ interface Scores { likeness: number; style: number; quality: number }
 interface Candidate { job: string; path?: string; locked_path?: string; mask_path?: string; page?: number; scores?: Scores; problems?: string[]; error?: string; stats?: Record<string, number | boolean> }
 interface Build extends Entry {
   source: "dashboard" | "order" | "template";
-  photos: string[]; photos_original?: string[]; photos_deleted: boolean; description: string; measured: { skin: string | null; hair: string | null };
+  photos: string[]; photos_original?: string[]; photos_deleted: boolean; updated_at: string; description: string; measured: { skin: string | null; hair: string | null };
   round: number; portraits: Candidate[]; portrait: string | null; portrait_scores: Scores | null; bodies: Candidate[];
   ref_full: string | null; ref_outfit: string | null; body_scores: Scores | null; probes: Candidate[]; flags: string[];
   character_id: string | null; run_id: string | null; error: string | null; cost_usd: number; log: Array<{ at: string; message: string }>;
@@ -158,6 +158,7 @@ export function PhotoBuildDetail() {
   if (q.isLoading) return <Skeleton className="h-96" />;
   if (!q.data) return <ErrorBox error={q.error} />;
   const { build: b, urls } = q.data;
+  const stuckSaving = b.status === "running" && (b.step === "store" || b.step === "review_store") && Date.now() - Date.parse(b.updated_at) > 3 * 60_000;
   const u = (p?: string | null) => (p ? urls[p] ?? null : null);
   const img = (p: string | null | undefined, label: string, sub?: string) => (
     <figure className="min-w-0">
@@ -191,10 +192,11 @@ export function PhotoBuildDetail() {
           <button className="btn" disabled={busy} onClick={() => act.mutate("retry")}>{busy && act.variables === "retry" ? "Starting…" : "Try again"}</button>
         </>}
         {b.status === "failed" && /Template character "/.test(b.error ?? "") && <MakeBoyTemplate />}
+        {stuckSaving && <button className="btn" disabled={busy} onClick={() => act.mutate("restart")}><RotateCcw className="size-4" aria-hidden="true" />Restart the save</button>}
         {b.status === "failed" && !b.photos_deleted && <button className="btn" disabled={busy} onClick={() => act.mutate("restart")}><RotateCcw className="size-4" aria-hidden="true" />Restart</button>}
         {b.run_id && <Link className="btn" to={`/runs/${b.run_id}`}>Open the book run</Link>}
         {b.status === "running" && (b.step === "store" || b.step === "review_store") && (
-          <p className="self-center text-[13px] text-ink-300">Approved. n8n (dd-store) is copying the two images into the characters folder; this page updates by itself, usually within a minute or two.</p>
+          <p className="self-center text-[13px] text-ink-300">{stuckSaving ? "Still saving after 3 minutes. Restart the save to queue the dd-store copy again." : "Approved. n8n (dd-store) is copying the two images into the characters folder; this page updates by itself, usually within a minute or two."}</p>
         )}
       </div>
 

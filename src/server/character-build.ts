@@ -21,7 +21,7 @@
  * State lives in storage as JSON (pipeline-runs/builds/<id>/build.json), so no schema change is needed.
  */
 import { randomUUID } from "node:crypto";
-import { db } from "./db";
+import { db, type BuildRow, type BuildSummary, type Db } from "./db";
 import { env } from "./env";
 import { storage } from "./storage";
 import { callClaude, type ToolOutput } from "./claude";
@@ -113,40 +113,62 @@ const now = () => new Date().toISOString();
 export const KIND_LABEL: Record<TemplateKind, string> = { boy: "Boy", girl: "Girl", girl_hijab: "Girl with hijab" };
 
 // ---------------------------------------------------------------- persistence
+// Builds live in the studio_builds table (one row each, the state in `data`). They used to be JSON files in
+// storage plus a shared index.json; reads there are cached for up to an hour and one hung index upload
+// stalled every later save (18 Dec), so storage is only read once to import builds made before the table.
 interface IndexEntry { id: string; name: string; kind: TemplateKind; status: BuildStatus; step: BuildStep; order_ref: string | null; created_at: string; finished_at: string | null; photos_deleted: boolean }
 
-async function readIndex(): Promise<IndexEntry[]> {
-  if (!(await storage().exists(INDEX))) return [];
-  try { return dec<IndexEntry[]>(await storage().download(INDEX)); } catch { return []; }
+const toRow = (b: Build): BuildRow => ({
+  id: b.id, name: b.name, kind: b.kind, status: b.status, step: b.step, order_ref: b.order_ref,
+  created_at: b.created_at, updated_at: b.updated_at, finished_at: b.finished_at, photos_deleted: b.photos_deleted, data: b,
+});
+
+/** Copy builds saved as storage files (before the table existed) into `target`, from each build's own file. */
+export async function _importLegacyInto(target: Db): Promise<number> {
+  if ((await target.countBuilds()) > 0 || !(await storage().exists(INDEX))) return 0;
+  let idx: IndexEntry[] = [];
+  try { idx = dec<IndexEntry[]>(await storage().download(INDEX)); } catch { return 0; }
+  let n = 0;
+  for (const e of idx) {
+    try {
+      if (!(await storage().exists(buildPath(e.id)))) continue;
+      await target.upsertBuild(toRow(dec<Build>(await storage().download(buildPath(e.id)))));
+      n++;
+    } catch (err) { console.error("import build", e.id, (err as Error).message); }
+  }
+  if (n) console.log(`imported ${n} photo builds from storage into ${"studio_builds"}`);
+  return n;
 }
-let indexLock: Promise<unknown> = Promise.resolve();
-async function updateIndex(b: Build) {
-  const run = indexLock.then(async () => {
-    const idx = await readIndex();
-    const e: IndexEntry = { id: b.id, name: b.name, kind: b.kind, status: b.status, step: b.step, order_ref: b.order_ref, created_at: b.created_at, finished_at: b.finished_at, photos_deleted: b.photos_deleted };
-    const i = idx.findIndex((x) => x.id === b.id);
-    if (i >= 0) idx[i] = e; else idx.push(e);
-    await storage().upload(INDEX, enc(idx), "application/json");
-  });
-  indexLock = run.catch(() => undefined);
-  await run;
+let imported: Promise<unknown> | null = null;
+/** One time per process: import builds made before the table existed. */
+function importLegacyBuilds(): Promise<unknown> {
+  imported ??= _importLegacyInto(db()).catch((err) => { imported = null; throw err; });
+  return imported;
 }
 
 export async function getBuild(id: string): Promise<Build | null> {
   if (!/^[0-9a-f-]{36}$/.test(id)) return null;
-  if (!(await storage().exists(buildPath(id)))) return null;
-  return dec<Build>(await storage().download(buildPath(id)));
+  await importLegacyBuilds();
+  const row = await db().getBuild(id);
+  return row ? (row.data as Build) : null;
 }
 async function save(b: Build) {
   b.updated_at = now();
-  await storage().upload(buildPath(b.id), enc(b), "application/json");
-  await updateIndex(b);
+  await db().upsertBuild(toRow(b));
+}
+const summary = (r: BuildSummary): IndexEntry => ({
+  id: r.id, name: r.name, kind: r.kind as TemplateKind, status: r.status as BuildStatus, step: r.step as BuildStep,
+  order_ref: r.order_ref, created_at: r.created_at, finished_at: r.finished_at, photos_deleted: r.photos_deleted,
+});
+async function listEntries(f: { status?: string; order_ref?: string; limit?: number } = {}): Promise<IndexEntry[]> {
+  await importLegacyBuilds();
+  return (await db().listBuilds(f)).map(summary);
 }
 export async function listBuilds(limit = 50): Promise<IndexEntry[]> {
-  return (await readIndex()).sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, limit);
+  return listEntries({ limit });
 }
 export async function findBuildByOrder(orderRef: string): Promise<Build | null> {
-  const e = (await readIndex()).filter((x) => x.order_ref === orderRef).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  const e = (await listEntries({ order_ref: orderRef, limit: 1 }))[0];
   return e ? getBuild(e.id) : null;
 }
 
@@ -208,7 +230,7 @@ export async function advanceBuild(id: string): Promise<void> {
 
 /** Called by the dispatcher every minute. */
 export async function advanceBuilds(): Promise<string[]> {
-  const active = (await readIndex()).filter((e) => e.status === "running");
+  const active = await listEntries({ status: "running" });
   // self-hosted: Claude calls run in the background so page dispatching never waits on them
   const wait = env().MOCK_MODE || env().ADVANCE_INLINE;
   for (const e of active) {
@@ -441,7 +463,7 @@ async function reviewPortraits(b: Build, s: Settings): Promise<boolean> {
   const j = await judge(b, s, ok.map((c) => c.path!), [
     ...b.photos.slice(0, 2).map((p, i) => ({ label: `Photo ${i + 1} of the real child:`, path: p })),
     { label: "Template character (the book's style and outfit):", path: b.template!.full },
-  ], `These are head-and-shoulders portraits of the child from the photo, drawn as a character of the book.${b.kind === "girl_hijab" ? " The hijab must match the template exactly." : ""}`);
+  ], `These are head-and-shoulders portraits of the child from the photo, drawn as a character of the book.${b.kind === "girl_hijab" ? " The hijab must match the template exactly." : ""} Each candidate must be ONE portrait of ONE child. A candidate that shows the child more than once, other figures, extra poses or views (a sheet), or any text or captions scores 0 on likeness, style and quality, whatever the face looks like. Your fix is read by the image model for a single portrait: write it about the face and hair only, never about pages, poses or other views.`);
   ok.forEach((c, i) => { const r = j.candidates[i]; if (r) { c.scores = r.scores; c.problems = r.problems; } });
   const best = ok[j.bestIndex] ?? ok[0];
   const pass = passes(best.scores, s.build.min_score);
@@ -596,7 +618,8 @@ async function reviewProbes(b: Build, s: Settings): Promise<boolean> {
     b.probe_rounds++;
     b.round++;
     b.history.push(...(weakest.problems ?? []).slice(0, 3));
-    b.fix = `${j.fix} The likeness must hold when the head turns and looks down: make the identity features (hair shape, face shape, ${b.analysis!.details.join(", ") || "eyes"}) strong and clear.`;
+    // face-only: the probe judge talks about pages and poses, and the portrait model drew those as a sheet (18 Dec)
+    b.fix = `Make the child's identity features stronger and clearer, so the child is recognisable from any angle: hair shape and volume, face shape, ${b.analysis!.details.join(", ") || "eyes"}.`;
     note(b, `Likeness drops on page ${weakest.page} (${fmtScores(weakest.scores)}); rebuilding the portrait (round ${b.round}).`);
     b.step = "portrait";
     return true;
@@ -630,10 +653,25 @@ export async function reviewAction(id: string, action: "confirm" | "retry", note
   return b;
 }
 
+/** Approved but still saving after a few minutes: the studio may restart the save. */
+export const STUCK_SAVING_MS = 3 * 60_000;
+export function isStuckSaving(b: Build): boolean {
+  return b.status === "running" && (b.step === "store" || b.step === "review_store") && Date.now() - Date.parse(b.updated_at) > STUCK_SAVING_MS;
+}
+
 /** Studio action: start a failed build again from the step that failed (or from the photo check). */
 export async function restartBuild(id: string): Promise<Build> {
   const b = await getBuild(id);
   if (!b) throw new Error("build not found");
+  if (b.status === "running" && isStuckSaving(b)) {
+    // approved, but the save never got going (e.g. a Supabase hang): queue the dd-store copy again
+    const job = b.store_job ? await db().getJobByName(b.store_job) : null;
+    b.step = job && job.status !== "error" ? "review_store" : "store";
+    note(b, `Restarted the save (${b.step === "store" ? "the dd-store job is queued again" : `waiting for ${b.store_job}`}).`);
+    await save(b);
+    void advanceBuild(b.id);
+    return b;
+  }
   if (b.status === "running" || b.status === "done") throw new Error("Build is not stopped.");
   if (b.photos_deleted) throw new Error("The photos were deleted (retention); ask the buyer for a new photo.");
   b.status = "running";
@@ -823,7 +861,7 @@ export async function purgeOldPhotos(): Promise<number> {
   const s = await getSettings();
   const cutoff = Date.now() - s.build.photo_retention_days * 86_400_000;
   let n = 0;
-  for (const e of await readIndex()) {
+  for (const e of await listEntries()) {
     if (e.photos_deleted || !e.finished_at || Date.parse(e.finished_at) > cutoff) continue;
     const b = await getBuild(e.id);
     if (!b) continue;
