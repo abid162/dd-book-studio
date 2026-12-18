@@ -14,7 +14,7 @@ const KIND_HINT: Record<Kind, string> = {
   girl_hijab: "Face and skin tone from the photo, Zainab's hijab and outfit.",
 };
 const STEP_LABEL: Record<string, string> = {
-  analyze: "Checking photo", template: "Loading template", portrait: "Drawing portraits", review_portrait: "Drawing portraits",
+  enhance: "Enhancing photo", review_enhance: "Enhancing photo", analyze: "Checking photo", template: "Loading template", portrait: "Drawing portraits", review_portrait: "Drawing portraits",
   body: "Fitting the outfit", review_body: "Fitting the outfit", probe: "Test pages", review_probe: "Test pages",
   confirm: "Waiting for your approval", store: "Saving character", review_store: "Saving character", done: "Done", failed: "Failed",
 };
@@ -24,7 +24,7 @@ interface Scores { likeness: number; style: number; quality: number }
 interface Candidate { job: string; path?: string; locked_path?: string; mask_path?: string; page?: number; scores?: Scores; problems?: string[]; error?: string; stats?: Record<string, number | boolean> }
 interface Build extends Entry {
   source: "dashboard" | "order" | "template";
-  photos: string[]; photos_deleted: boolean; description: string; measured: { skin: string | null; hair: string | null };
+  photos: string[]; photos_original?: string[]; photos_deleted: boolean; description: string; measured: { skin: string | null; hair: string | null };
   round: number; portraits: Candidate[]; portrait: string | null; portrait_scores: Scores | null; bodies: Candidate[];
   ref_full: string | null; ref_outfit: string | null; body_scores: Scores | null; probes: Candidate[]; flags: string[];
   character_id: string | null; run_id: string | null; error: string | null; cost_usd: number; log: Array<{ at: string; message: string }>;
@@ -205,7 +205,7 @@ export function PhotoBuildDetail() {
             {img(b.ref_full, "Full body", sc(b.body_scores))}
             {img(b.ref_outfit, "Outfit")}
           </> : <>
-            {img(b.photos_deleted ? null : b.photos[0], b.photos_deleted ? "Photo (deleted)" : "Buyer's photo")}
+            {img(b.photos_deleted ? null : b.photos[0], b.photos_deleted ? "Photo (deleted)" : b.photos_original && b.photos_original[0] !== b.photos[0] ? "Buyer's photo (enhanced)" : "Buyer's photo")}
             {img(b.portrait, "Portrait", sc(b.portrait_scores))}
             {img(b.ref_full, "Full body (outfit locked)", sc(b.body_scores))}
             {img(b.template?.full, `Template: ${b.template?.slug ?? "-"}`)}

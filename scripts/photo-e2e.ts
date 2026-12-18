@@ -232,6 +232,21 @@ let girlRun: string | null = null;
   const bad = await fn(new Request("http://x/", { method: "POST", headers: H, body: JSON.stringify({ order_ref: "FMT-gif", child_name: "Zara", kind: "girl", photos: [gif], consent: true }) }));
   const msg = ((await bad.json()) as { error: string }).error;
   check("an unsupported file is refused with the list of formats", bad.status === 400 && /HEIC\/HEIF, WebP or AVIF/.test(msg), msg);
+  {
+    const small = blank(300, 360, [200, 210, 220]); fillRect(small, 90, 50, 120, 160, [150, 100, 70]);
+    const tiny = blank(120, 120, [200, 210, 220]);
+    const b64 = (img: ReturnType<typeof blank>) => Buffer.from(encodeJpeg(img, 90)).toString("base64");
+    const t = await fn(new Request("http://x/", { method: "POST", headers: H, body: JSON.stringify({ order_ref: "SMALL-tiny", child_name: "Ali", kind: "boy", photos: [b64(tiny)], consent: true }) }));
+    const tmsg = ((await t.json()) as { error: string }).error;
+    check("a photo under 150 px is still refused", t.status === 400 && /at least 150 px/.test(tmsg), tmsg);
+    const r = await fn(new Request("http://x/", { method: "POST", headers: H, body: JSON.stringify({ order_ref: "SMALL-300", child_name: "Ali", kind: "boy", photos: [b64(small)], consent: true }) }));
+    const id = (await cb.findBuildByOrder("SMALL-300"))?.id ?? "";
+    const sb = await until(id, (x) => !["enhance", "review_enhance"].includes(x.step));
+    const jobs = (await db().listJobsByStatus(["queued", "sent", "running", "done", "error"])).filter((j) => j.job_name.startsWith(`cb${id.slice(0, 6)}_enhance`));
+    const used = !!sb.photos_original && sb.photos[0] !== sb.photos_original[0] && sb.photos[0] === (jobs[0]?.result?.outputs?.[0]?.path ?? "");
+    check("a 300 px photo is accepted and enhanced once before the photo check", r.status === 201 && jobs.length === 1 && used && sb.log.some((l) => /Photo 1 enhanced/.test(l.message)), `${r.status} jobs=${jobs.length} used=${used} step=${sb.step}`);
+    await pauseRuns();
+  }
   const loginFn = (await import("../netlify/functions/auth-login")).default;
   const login = await loginFn(new Request("http://x/", { method: "POST", body: JSON.stringify({ password: "test-password" }) }));
   const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];

@@ -134,7 +134,7 @@ runs unchanged:
    with a note, from the From photos page. The buyer has no say. Turn it off once the flow is trusted.
    Then the character is stored (dd-store) and the run starts.
 
-Photos may be JPEG, PNG, HEIC/HEIF, WebP or AVIF (up to 15 MB, at least 400 px on the short side). The
+Photos may be JPEG, PNG, HEIC/HEIF, WebP or AVIF (up to 15 MB, at least 150 px on the short side; photos under 400 px get one image-model enhancement pass, no retries, before the photo check). The
 format is read from the bytes, and every photo is converted once at intake (`photo-formats.ts`,
 WebAssembly decoders bundled into the server) to an upright PNG of at most 2048 px; the original file is
 never stored. The real photo is only sent to the analyze and portrait steps. If OpenAI refuses the photo, portraits are

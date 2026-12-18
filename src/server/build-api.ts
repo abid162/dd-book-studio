@@ -12,7 +12,8 @@ import {
 
 /** Per photo, before conversion. Phones' full-size JPEG/HEIC files are 2-12 MB. */
 export const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
-const MIN_SHORT_SIDE = 400;
+/** Below this nothing can be recovered; between this and ENHANCE_BELOW (400) the build enhances the photo first. */
+const MIN_SHORT_SIDE = 150;
 const Kind = z.enum(TEMPLATE_KINDS);
 const Name = z.string().trim().min(1).max(24).regex(/^[\p{L} '\-]+$/u, "letters, spaces, apostrophes and dashes only");
 /** base64, optionally as a data: URL */
