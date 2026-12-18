@@ -3,7 +3,8 @@
  * new JPEG stream (same Width x Height, /DCTDecode, /DeviceRGB, 8 bpc, no /DecodeParms).
  * Pages are not rebuilt, so the text layer stays untouched. Runs in the browser and in Node.
  */
-import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream } from "pdf-lib";
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream } from "pdf-lib";
+import jpeg from "jpeg-js";
 
 export interface PageImageInfo { page: number; name: string; ref: PDFRef; width: number; height: number }
 
@@ -77,13 +78,12 @@ export function rebuildSoftMask(doc: PDFDocument, info: PageImageInfo, masks: (w
   if (!(sm instanceof PDFRawStream)) return "soft mask is not a raw stream";
   const w = (sm.dict.lookup(PDFName.of("Width")) as PDFNumber).asNumber();
   const h = (sm.dict.lookup(PDFName.of("Height")) as PDFNumber).asNumber();
-  const bpc = (sm.dict.lookup(PDFName.of("BitsPerComponent")) as PDFNumber | undefined)?.asNumber() ?? 8;
-  const filter = sm.dict.get(PDFName.of("Filter"));
-  if (bpc !== 8) return `soft mask has ${bpc} bits per component`;
-  if (filter && filter !== PDFName.of("FlateDecode")) return `soft mask filter ${String(filter)} not supported`;
-  if (sm.dict.get(PDFName.of("DecodeParms"))) return "soft mask uses a predictor";
-  const oldMask = filter ? decodePDFRawStream(sm).decode() : sm.contents;
-  if (oldMask.length < w * h) return "soft mask data too short";
+  let oldMask: Uint8Array;
+  try {
+    oldMask = decodeGreyImage(sm, w, h);
+  } catch (e) {
+    return (e as Error).message;
+  }
   const m = masks(w, h);
   if (!m) return "no child masks for this page";
   const out = new Uint8Array(w * h);
@@ -92,10 +92,89 @@ export function rebuildSoftMask(doc: PDFDocument, info: PageImageInfo, masks: (w
   dict.delete(PDFName.of("Filter"));
   dict.delete(PDFName.of("DecodeParms"));
   dict.delete(PDFName.of("Length"));
+  dict.delete(PDFName.of("Decode"));
+  dict.set(PDFName.of("ColorSpace"), PDFName.of("DeviceGray"));
+  dict.set(PDFName.of("BitsPerComponent"), PDFNumber.of(8));
   const stream = doc.context.flateStream(out, {});
   for (const [k, v] of dict.entries()) stream.dict.set(k, v);
   doc.context.assign(smRef, stream);
   return null;
+}
+
+/**
+ * Decode an 8-bit grey image stream (a soft mask) to one byte per pixel, 0 = transparent.
+ * Handles FlateDecode with or without a PNG/TIFF predictor, DCTDecode (JPEG) and a /Decode [1 0]
+ * inversion. Throws an Error with a plain reason when the stream cannot be read.
+ */
+export function decodeGreyImage(sm: PDFRawStream, w: number, h: number): Uint8Array {
+  const bpc = (sm.dict.lookup(PDFName.of("BitsPerComponent")) as PDFNumber | undefined)?.asNumber() ?? 8;
+  const f = sm.dict.lookup(PDFName.of("Filter"));
+  const filters = f instanceof PDFArray ? f.asArray().map(String) : f ? [String(f)] : [];
+  let px: Uint8Array;
+  if (filters[filters.length - 1] === "/DCTDecode") {
+    if (filters.length > 1) throw new Error(`soft mask filters ${filters.join(" ")} not supported`);
+    const j = jpeg.decode(sm.contents, { useTArray: true, formatAsRGBA: false, maxMemoryUsageInMB: 1024 });
+    if (j.width !== w || j.height !== h) throw new Error("soft mask JPEG has the wrong size");
+    const comps = j.data.length / (w * h);
+    if (!Number.isInteger(comps) || comps < 1) throw new Error("soft mask JPEG has an odd layout");
+    px = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) px[i] = j.data[i * comps];
+  } else {
+    if (bpc !== 8) throw new Error(`soft mask has ${bpc} bits per component`);
+    for (const name of filters) if (name !== "/FlateDecode") throw new Error(`soft mask filter ${name} not supported`);
+    const raw = filters.length ? decodePDFRawStream(sm).decode() : sm.contents;
+    const dp = sm.dict.lookup(PDFName.of("DecodeParms"));
+    const parms = dp instanceof PDFArray ? dp.lookup(dp.size() - 1) : dp;
+    const pred = parms instanceof PDFDict ? ((parms.lookup(PDFName.of("Predictor")) as PDFNumber | undefined)?.asNumber() ?? 1) : 1;
+    if (parms instanceof PDFDict) {
+      const colors = (parms.lookup(PDFName.of("Colors")) as PDFNumber | undefined)?.asNumber() ?? 1;
+      const pbpc = (parms.lookup(PDFName.of("BitsPerComponent")) as PDFNumber | undefined)?.asNumber() ?? 8;
+      if (colors !== 1 || pbpc !== 8) throw new Error("soft mask predictor layout not supported");
+    }
+    px = unpredict(raw, w, h, pred);
+  }
+  if (px.length < w * h) throw new Error("soft mask data too short");
+  const dec = sm.dict.lookup(PDFName.of("Decode"));
+  if (dec instanceof PDFArray && dec.size() >= 2 && (dec.lookup(0) as PDFNumber).asNumber() > (dec.lookup(1) as PDFNumber).asNumber()) {
+    for (let i = 0; i < w * h; i++) px[i] = 255 - px[i];
+  }
+  return px.length === w * h ? px : px.subarray(0, w * h);
+}
+
+/** Undo a Flate predictor for 1 colour x 8 bits: 1 = none, 2 = TIFF, 10-15 = PNG (per-row filter byte). */
+function unpredict(data: Uint8Array, w: number, h: number, pred: number): Uint8Array {
+  if (pred <= 1) return data;
+  const out = new Uint8Array(w * h);
+  if (pred === 2) {
+    for (let y = 0; y < h; y++) {
+      let left = 0;
+      for (let x = 0; x < w; x++) { const v = (data[y * w + x] + left) & 255; out[y * w + x] = v; left = v; }
+    }
+    return out;
+  }
+  if (pred < 10) throw new Error(`soft mask predictor ${pred} not supported`);
+  const stride = w + 1;
+  if (data.length < stride * h) throw new Error("soft mask data too short");
+  for (let y = 0; y < h; y++) {
+    const type = data[y * stride], row = y * w;
+    for (let x = 0; x < w; x++) {
+      const raw = data[y * stride + 1 + x];
+      const a = x > 0 ? out[row + x - 1] : 0;
+      const b = y > 0 ? out[row - w + x] : 0;
+      const c = x > 0 && y > 0 ? out[row - w + x - 1] : 0;
+      let v: number;
+      switch (type) {
+        case 0: v = raw; break;
+        case 1: v = raw + a; break;
+        case 2: v = raw + b; break;
+        case 3: v = raw + ((a + b) >> 1); break;
+        case 4: { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); v = raw + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c); break; }
+        default: throw new Error(`soft mask PNG row filter ${type} not supported`);
+      }
+      out[row + x] = v & 255;
+    }
+  }
+  return out;
 }
 
 /**

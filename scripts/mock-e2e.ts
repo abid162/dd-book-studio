@@ -264,6 +264,46 @@ check("retries carry the page's earlier failures and must-keep list", memCarried
   check("front mask over the lettering: old child removed, new child and other characters kept",
     why === null && at(140, 200) === 0 && at(340, 200) > 200 && at(480, 200) === 255 && at(20, 20) === 0,
     `why=${why} old=${at(140, 200)} new=${at(340, 200)} other=${at(480, 200)}`);
+
+  // the real book stores these soft masks as Flate with a PNG predictor (page 5) and as JPEG (7, 8, 10, 12)
+  {
+    const { deflateSync } = await import("node:zlib");
+    const jpegLib = (await import("jpeg-js")).default;
+    const { PDFRawStream: RS } = await import("pdf-lib");
+    const grey = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) grey[y * W + x] = inBox(x, y, OLD) || inBox(x, y, [450, 100, 520, 280]) ? 255 : 0;
+    // PNG predictor rows: alternate Sub and Paeth
+    const rows = new Uint8Array((W + 1) * H);
+    for (let y = 0; y < H; y++) {
+      const t = y % 2 ? 4 : 1; rows[y * (W + 1)] = t;
+      for (let x = 0; x < W; x++) {
+        const a = x ? grey[y * W + x - 1] : 0, b = y ? grey[(y - 1) * W + x] : 0, c = x && y ? grey[(y - 1) * W + x - 1] : 0;
+        let p = a;
+        if (t === 4) { const q = a + b - c, pa = Math.abs(q - a), pb = Math.abs(q - b), pc = Math.abs(q - c); p = pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+        rows[y * (W + 1) + 1 + x] = (grey[y * W + x] - p) & 255;
+      }
+    }
+    const rgba = new Uint8Array(W * H * 4);
+    for (let i = 0; i < W * H; i++) { rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = grey[i]; rgba[i * 4 + 3] = 255; }
+    const variants: Array<[string, (d: any) => any]> = [
+      ["flate+png-predictor", (d) => { d.set(PDFName.of("Filter"), PDFName.of("FlateDecode")); d.set(PDFName.of("DecodeParms"), doc.context.obj({ Predictor: 15, Colors: 1, BitsPerComponent: 8, Columns: W })); return RS.of(d, new Uint8Array(deflateSync(rows))); }],
+      ["jpeg", (d) => { d.set(PDFName.of("Filter"), PDFName.of("DCTDecode")); d.delete(PDFName.of("DecodeParms")); return RS.of(d, new Uint8Array(jpegLib.encode({ width: W, height: H, data: rgba }, 95).data)); }],
+    ];
+    const outcome: string[] = [];
+    let allOk = true;
+    for (const [name, make] of variants) {
+      const smR = (doc.context.lookup(ov!.ref) as any).dict.get(PDFName.of("SMask"));
+      const d = (doc.context.lookup(smR) as any).dict.clone(doc.context);
+      d.delete(PDFName.of("Length")); d.delete(PDFName.of("Decode"));
+      doc.context.assign(smR, make(d));
+      const why2 = rebuildSoftMask(doc, ov!, () => ({ front, old }));
+      const sm2 = decodePDFRawStream(doc.context.lookup(smR) as any).decode();
+      const ok = why2 === null && sm2[200 * W + 140] < 10 && sm2[200 * W + 340] > 200 && sm2[200 * W + 480] > 240 && sm2[20 * W + 20] < 10;
+      if (!ok) allOk = false;
+      outcome.push(`${name}:${why2 ?? "ok"}`);
+    }
+    check("front mask is rebuilt from Flate+predictor and JPEG soft masks too (pages 5, 7, 8, 10, 12)", allOk, outcome.join(" "));
+  }
 }
 
 // ---- story text boxes come from the PDF; big display lettering is ignored
