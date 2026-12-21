@@ -1,0 +1,969 @@
+{
+  "name": "DD shop orders",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "dd-order",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "e9abb837-a0cd-41e0-9d54-3bff76817dbe",
+      "name": "Shop order",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "32a04374-e8f9-4a24-b1d7-fd0c4b820864",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_SHOP",
+          "name": "DD shop -> n8n secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "dd-order-status",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "5f1c64c1-8a21-49a9-87a8-21086f12beb3",
+      "name": "Order status",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "3a50208c-ab9c-400d-ae37-40d1e402941e",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_SHOP",
+          "name": "DD shop -> n8n secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "id": "311b3852-d7fd-4d24-8dbf-ece77aafc208",
+      "name": "Every 10 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1d72e980-2220-40bc-9944-554fee53ae4f",
+              "name": "STUDIO_URL",
+              "value": "http://161.35.163.169:8090",
+              "type": "string"
+            },
+            {
+              "id": "f5f6ccf6-43c2-41ae-b586-2a428663d06c",
+              "name": "SUPABASE_URL",
+              "value": "https://gssqvpaechyhqojmvzob.supabase.co",
+              "type": "string"
+            },
+            {
+              "id": "76c766aa-df8c-4a43-981a-ad5653fc646e",
+              "name": "PHOTO_BUCKET",
+              "value": "shop-orders",
+              "type": "string"
+            },
+            {
+              "id": "02ba0d57-9462-467d-b6ee-3bf1887d0705",
+              "name": "MAX_ATTEMPTS",
+              "value": 30,
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "46c4d278-90c2-4690-8b54-4b4247c1da52",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        300
+      ],
+      "notes": "The one place to change the studio server. Old droplet: http://161.35.163.169:8090. New droplet or domain: https://studio.<domain>. No trailing slash."
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $('Shop order').isExecuted ? 0 : ($('Order status').isExecuted ? 1 : 2) }}",
+        "options": {}
+      },
+      "id": "61f7c19e-2de8-41bb-9590-594fe9d4ae23",
+      "name": "Which trigger?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Same rules as the studio, so the shop gets a clear 400 straight away.\nconst b = $('Shop order').first().json.body ?? {};\nconst errors = [];\nconst order_ref = String(b.order_ref ?? '').trim();\nif (!/^[\\w.\\-#]{1,80}$/.test(order_ref)) errors.push('order_ref: 1-80 characters, letters, digits, _ . - #');\nconst child_name = String(b.child_name ?? '').trim();\nif (!/^[\\p{L} '\\-]{1,24}$/u.test(child_name)) errors.push('child_name: 1-24 letters, spaces, apostrophes and dashes');\nconst kind = String(b.kind ?? '');\nif (!['boy', 'girl', 'girl_hijab'].includes(kind)) errors.push('kind: boy, girl or girl_hijab');\nconst photo_urls = Array.isArray(b.photo_urls) ? b.photo_urls.map((u) => String(u).trim()) : [];\nconst photos_b64 = Array.isArray(b.photos) ? b.photos.map(String) : [];\nconst total = photo_urls.length + photos_b64.length;\nif (total < 1 || total > 2) errors.push('send 1 or 2 photos in total (photo_urls and/or photos)');\nif (photo_urls.some((u) => !/^https?:\\/\\/\\S+$/i.test(u))) errors.push('photo_urls: full https links');\nif (photos_b64.some((p) => p.length < 100)) errors.push('photos: base64 image data');\nif (b.consent !== true) errors.push('consent must be true');\nconst extra = { ...b };\nfor (const k of ['order_ref', 'child_name', 'kind', 'photo_urls', 'photos', 'consent']) delete extra[k];\nreturn [{ json: { ok: errors.length === 0, errors, order: { order_ref, child_name, kind }, photo_urls, photos_b64, extra } }];"
+      },
+      "id": "c16d8944-1cfd-43ce-8379-532751717ff6",
+      "name": "Validate order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        700,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e0ef92b2-1693-46a8-a412-77573db5086a",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b3817995-359d-4f38-b698-787f012b2faf",
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        920,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'invalid input', issues: $json.errors } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "569f9092-4823-4549-8be7-bdd92f99af6a",
+      "name": "Reply 400 invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1140,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b4b4c4bb-90b9-4965-96af-c0cfaa5a9aa4",
+              "leftValue": "={{ $json.photos_b64.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "30b21803-9ed2-4dcc-b576-4c9196d95c57",
+      "name": "Base64 photos?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per base64 photo; stored in the private bucket and passed to the studio as signed links.\nconst v = $('Validate order').first().json;\nreturn v.photos_b64.map((p, i) => {\n  const m = /^data:([^;,]+)[;,]/.exec(p);\n  return { json: {\n    n: i + 1,\n    path: `${v.order.order_ref.replace(/[^\\w.\\-]/g, '_')}/photo-${i + 1}-${Date.now()}`,\n    mimeType: m ? m[1] : 'application/octet-stream',\n    data: p.replace(/^data:[^,]*,/, ''),\n  } };\n});"
+      },
+      "id": "7b2d972f-21a5-4180-890d-da0db9284c05",
+      "name": "Split photos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toBinary",
+        "sourceProperty": "data",
+        "binaryPropertyName": "photo",
+        "options": {
+          "mimeType": "={{ $json.mimeType }}",
+          "fileName": "={{ 'photo-' + $json.n }}"
+        }
+      },
+      "id": "1aa59b98-bb0d-4f94-9333-a78b14caba4c",
+      "name": "Photo to file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1580,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.SUPABASE_URL }}/storage/v1/object/{{ $('Config').first().json.PHOTO_BUCKET }}/{{ $('Split photos').item.json.path }}",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-upsert",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "photo"
+      },
+      "id": "f3f0a565-8845-4b0d-81fe-d20910403b81",
+      "name": "Upload photo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1800,
+        -200
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_SUPA",
+          "name": "DD Supabase (service key)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.SUPABASE_URL }}/storage/v1/object/sign/{{ $('Config').first().json.PHOTO_BUCKET }}/{{ $('Split photos').item.json.path }}",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"expiresIn\": 2592000 }"
+      },
+      "id": "5f75955a-202a-4c4a-8e32-03a5d65e2312",
+      "name": "Sign photo link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2020,
+        -200
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_SUPA",
+          "name": "DD Supabase (service key)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// The row saved in Supabase (the order inbox). Photos are always links from here on.\nconst v = $('Validate order').first().json;\nconst base = $('Config').first().json.SUPABASE_URL.replace(/\\/+$/, '');\nlet photo_urls = [...v.photo_urls];\nif ($('Sign photo link').isExecuted) {\n  photo_urls = photo_urls.concat($('Sign photo link').all().map((i) => base + '/storage/v1' + i.json.signedURL));\n}\nreturn [{ json: { ...v.order, photo_urls, extra: v.extra, status: 'received', updated_at: new Date().toISOString() } }];"
+      },
+      "id": "adda69b8-6bae-4fad-b43b-46d280a256dd",
+      "name": "Build order row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.SUPABASE_URL }}/rest/v1/shop_orders",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "resolution=merge-duplicates,return=representation"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "on_conflict",
+              "value": "order_ref"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}"
+      },
+      "id": "b04ad4b8-4ed7-4281-b5a1-b4848218caac",
+      "name": "Save order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2460,
+        0
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_SUPA",
+          "name": "DD Supabase (service key)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.SUPABASE_URL }}/rest/v1/shop_orders",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "in.(received,retry)"
+            },
+            {
+              "name": "updated_at",
+              "value": "=lt.{{ new Date(Date.now() - 5 * 60000).toISOString() }}"
+            },
+            {
+              "name": "order",
+              "value": "created_at.asc"
+            },
+            {
+              "name": "limit",
+              "value": "20"
+            },
+            {
+              "name": "select",
+              "value": "*"
+            }
+          ]
+        }
+      },
+      "id": "cfb865d1-e4b0-4d10-89f6-829c71d6367b",
+      "name": "Load orders to retry",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        600
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_SUPA",
+          "name": "DD Supabase (service key)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.STUDIO_URL }}/api/orders",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ order_ref: $json.order_ref, child_name: $json.child_name, kind: $json.kind, photo_urls: $json.photo_urls, consent: true }) }}"
+      },
+      "id": "80d38590-3157-4ae7-89bb-2f7562dae634",
+      "name": "Forward to studio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2700,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_STUDIO",
+          "name": "DD studio order secret"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// accepted: the studio has the order (new or a repeat). rejected: the studio refused the input (bad photo file...).\n// retry: studio down, moved, overloaded or misconfigured; the 10-minute timer sends it again.\nconst r = $input.item.json;\nconst row = ($('Save order').isExecuted ? $('Save order') : $('Load orders to retry')).item.json;\nconst max = Number($('Config').first().json.MAX_ATTEMPTS);\nconst code = Number(r.statusCode ?? 0);\nconst body = r.body && typeof r.body === 'object' ? r.body : (r.body ? { raw: String(r.body).slice(0, 500) } : null);\nconst attempts = Number(row.attempts ?? 0) + 1;\nlet status;\nif (code === 200 || code === 201 || code === 409) status = 'accepted';           // 409 = older studio's \"already has a character\"\nelse if (code === 400 || code === 413 || code === 422) status = 'rejected';\nelse status = attempts >= max ? 'gave_up' : 'retry';\nconst error = status === 'accepted' ? null\n  : (body?.error ? String(body.error) + (body.issues ? ' ' + JSON.stringify(body.issues).slice(0, 300) : '') : (r.error?.message ?? `HTTP ${code}`));\nreturn { json: {\n  order_ref: row.order_ref,\n  patch: { status, attempts, last_code: code, last_error: error, studio_response: body, updated_at: new Date().toISOString() },\n  reply: status === 'accepted' ? { code: code === 409 ? 200 : code, body: { ...(body ?? {}), order_ref: row.order_ref, duplicate: code !== 201 } }\n       : status === 'rejected' ? { code: 400, body: { order_ref: row.order_ref, error: error ?? 'rejected by the studio', issues: body?.issues ?? null } }\n       : { code: 202, body: { order_ref: row.order_ref, status: 'queued', duplicate: false, message: 'Received. Generation starts as soon as the studio server answers.' } },\n} };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "9ec99b1c-bb8d-4d32-9851-5ddb856c1e8c",
+      "name": "Classify answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Config').first().json.SUPABASE_URL }}/rest/v1/shop_orders",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "order_ref",
+              "value": "=eq.{{ $json.order_ref }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.patch) }}"
+      },
+      "id": "9631b3dc-9874-4cff-8b30-e64e5c871400",
+      "name": "Update order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3140,
+        300
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_SUPA",
+          "name": "DD Supabase (service key)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "dd1d28ce-f0d3-4463-bd0d-0a583d891158",
+              "leftValue": "={{ $('Shop order').isExecuted }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "42a840d9-1233-4c62-845f-b7f26b97be49",
+      "name": "From the shop?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3360,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Classify answer').first().json.reply.body }}",
+        "options": {
+          "responseCode": "={{ $('Classify answer').first().json.reply.code }}"
+        }
+      },
+      "id": "75250f51-f5ba-4dc0-8a61-61f6b5c93d27",
+      "name": "Reply to shop",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3580,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.SUPABASE_URL }}/rest/v1/shop_orders",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "order_ref",
+              "value": "=eq.{{ $('Order status').first().json.query.ref ?? '' }}"
+            },
+            {
+              "name": "select",
+              "value": "*"
+            }
+          ]
+        }
+      },
+      "id": "4f60fb2a-ab5c-4e81-a9ea-9ea7a960f67b",
+      "name": "Load order row",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        300
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_SUPA",
+          "name": "DD Supabase (service key)"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.STUDIO_URL }}/api/orders",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 20000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "ref",
+              "value": "={{ $('Order status').first().json.query.ref ?? '' }}"
+            }
+          ]
+        }
+      },
+      "id": "dcfcb0c4-baf8-4cb5-aaab-ee72fa371238",
+      "name": "Ask studio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_STUDIO",
+          "name": "DD studio order secret"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const ref = String($('Order status').first().json.query.ref ?? '');\nconst row = $('Load order row').first().json;\nconst has = !!row.order_ref;\nconst s = $input.first().json;\nconst code = Number(s.statusCode ?? 0);\nlet reply;\nif (has && row.status === 'rejected') reply = { code: 200, body: { order_ref: ref, status: 'failed', needs_new_photo: true, message: row.last_error, run_id: null } };\nelse if (code === 200) reply = { code: 200, body: s.body };\nelse if (has && row.status === 'gave_up') reply = { code: 200, body: { order_ref: ref, status: 'queued', needs_new_photo: false, message: 'Delayed: the studio did not answer. The team has been told.', run_id: null } };\nelse if (has) reply = { code: 200, body: { order_ref: ref, status: 'queued', needs_new_photo: false, message: null, run_id: null } };\nelse reply = { code: 404, body: { error: 'Order not found' } };\nreturn [{ json: reply }];"
+      },
+      "id": "991d3382-cc29-496f-b365-66cdc88b74fe",
+      "name": "Status answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": "={{ $json.code }}"
+        }
+      },
+      "id": "22665b40-0231-4fed-8518-a6b1e1adef79",
+      "name": "Reply status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1360,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Shop order": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Order status": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 10 minutes": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Which trigger?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Which trigger?": {
+      "main": [
+        [
+          {
+            "node": "Validate order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load order row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load orders to retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate order": {
+      "main": [
+        [
+          {
+            "node": "Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [
+          {
+            "node": "Base64 photos?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply 400 invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Base64 photos?": {
+      "main": [
+        [
+          {
+            "node": "Split photos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build order row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split photos": {
+      "main": [
+        [
+          {
+            "node": "Photo to file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Photo to file": {
+      "main": [
+        [
+          {
+            "node": "Upload photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload photo": {
+      "main": [
+        [
+          {
+            "node": "Sign photo link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign photo link": {
+      "main": [
+        [
+          {
+            "node": "Build order row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build order row": {
+      "main": [
+        [
+          {
+            "node": "Save order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save order": {
+      "main": [
+        [
+          {
+            "node": "Forward to studio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load orders to retry": {
+      "main": [
+        [
+          {
+            "node": "Forward to studio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forward to studio": {
+      "main": [
+        [
+          {
+            "node": "Classify answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify answer": {
+      "main": [
+        [
+          {
+            "node": "Update order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update order": {
+      "main": [
+        [
+          {
+            "node": "From the shop?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "From the shop?": {
+      "main": [
+        [
+          {
+            "node": "Reply to shop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load order row": {
+      "main": [
+        [
+          {
+            "node": "Ask studio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask studio": {
+      "main": [
+        [
+          {
+            "node": "Status answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status answer": {
+      "main": [
+        [
+          {
+            "node": "Reply status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

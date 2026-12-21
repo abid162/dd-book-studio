@@ -1,24 +1,23 @@
 # Order webhook (for the shop website)
 
-When a customer submits the order form, the **shop's server** sends one request to DD Book Studio.
-The studio checks the photo, builds the child's character, and starts the book. Nothing else is needed
-from the shop to start generation.
+When a customer submits the order form, the **shop's server** sends one request to the DD order
+webhook (an n8n workflow). n8n saves the order, passes it to the studio server, and keeps retrying if
+the studio is down or being moved. The studio checks the photo, builds the child's character, and starts
+the book. Nothing else is needed from the shop to start generation.
 
 > Call this from your **backend** (server, serverless function, Shopify/WooCommerce webhook handler),
-> never from the browser. The request carries a secret, and the endpoint sends no CORS headers, so a
-> browser call is refused anyway.
+> never from the browser. The request carries a secret, and a browser call would expose it.
 
 ## Endpoint
 
 | | |
 |---|---|
-| URL | `https://<studio-domain>/api/orders` (today, until the domain exists: `http://161.35.163.169:8090/api/orders`, testing only) |
-| Method | `POST` (create) and `GET ?ref=<order_ref>` (status) |
+| URL | `https://cleartwo.app.n8n.cloud/webhook/dd-order` |
+| Method | `POST` |
+| Status URL | `GET https://cleartwo.app.n8n.cloud/webhook/dd-order-status?ref=<order_ref>` |
 | Content type | `application/json` |
-| Auth | header `X-DD-Order-Secret: <shared secret>` (the studio's `ORDER_API_SECRET`) |
-| Max body | 45 MB (enough for two phone photos as base64) |
-
-`/.netlify/functions/orders` is the same handler and keeps working.
+| Auth | header `X-DD-Order-Secret: <shared secret>` (we send you the value privately) |
+| Max body | keep it under 10 MB. Prefer `photo_urls`; send base64 `photos` only for small files. |
 
 ## Request body (POST)
 
@@ -54,9 +53,10 @@ All responses are JSON.
 |---|---|---|
 | `201` | New order accepted, generation started. | Done. |
 | `200` with `"duplicate": true` | This `order_ref` was already received and is running or done. Nothing new started. | Treat as success (it was a retry). |
-| `400` | Invalid input or unusable photo file: `{ "error": "...", "issues": [...] }`. | Don't retry the same body. Fix it or ask the customer for another photo. |
-| `401` | Missing or wrong secret. | Fix the config. |
-| `5xx`, timeout, connection error | Studio is down or busy. | Retry (see below). |
+| `202` with `"status": "queued"` | Order saved, but the studio server didn't answer. It is resent automatically every 10 minutes. | Treat as success. Don't resend. |
+| `400` | Invalid input or the photo file can't be used: `{ "error": "...", "issues": [...] }`. | Don't retry the same body. Fix it or ask the customer for another photo. |
+| `403` | Missing or wrong secret. | Fix the config. |
+| `5xx`, timeout, connection error | Webhook itself is down. | Retry (see below). |
 
 Success body:
 
@@ -72,12 +72,13 @@ Success body:
 }
 ```
 
-`status` is `running`, `done` or `failed` (`step` is internal progress, for logs only). `run_id` is set once the book run has started.
+`status` is `running`, `done`, `failed` or `queued` (`step` is internal progress, for logs only).
+`run_id` is set once the book run has started.
 
 ## Retries and idempotency
 
 - Retry on timeouts, connection errors and `5xx`, with backoff (for example 30 s, 2 min, 10 min,
-  1 h). Use a 60 s client timeout: photo links are downloaded before the answer.
+  1 h). Use a 90 s client timeout: photo links are downloaded before the answer.
 - Always resend the **same `order_ref`**. A retry for an order that is already running or done returns
   `200` with `duplicate: true` and never starts a second book, even when two deliveries arrive at the
   same moment.
@@ -85,7 +86,8 @@ Success body:
 
 ## Checking status, and asking for a new photo
 
-`GET /api/orders?ref=WEB-10045` with the same header returns the body above.
+`GET .../webhook/dd-order-status?ref=WEB-10045` with the same header returns the body above
+(`404` if the order was never received).
 
 The photo is checked by AI a minute or two after the order arrives (no face, several children, too
 blurry...). If it fails, status becomes `failed` with `needs_new_photo: true` and a `message` written for
@@ -98,7 +100,7 @@ back yet, and the finished book is delivered from the studio dashboard, not thro
 ## Test call
 
 ```bash
-curl -X POST https://<studio-domain>/api/orders \
+curl -X POST https://cleartwo.app.n8n.cloud/webhook/dd-order \
   -H "X-DD-Order-Secret: $DD_ORDER_SECRET" \
   -H "Content-Type: application/json" \
   -d '{"order_ref":"TEST-1","child_name":"Yusuf","kind":"boy","photo_urls":["https://.../kid.jpg"],"consent":true}'
@@ -107,14 +109,14 @@ curl -X POST https://<studio-domain>/api/orders \
 Use a `TEST-` prefix for test orders, so the studio can tell them apart (each one still starts a real
 build and uses credits).
 
-## Studio side (operator notes)
+## Operator notes (not for the shop team)
 
-- Set `ORDER_API_SECRET` in `/etc/dd-book-studio.env` (`openssl rand -hex 32`), then
-  `systemctl restart dd-book-studio`. Empty = the endpoint answers `503`. Share the value with the shop
-  team over a private channel.
-- While **Settings > studio review** is on, every order waits on the From photos page until you approve
-  the character, then the book starts. Turn it off for fully automatic orders.
-- HTTPS: point a DNS A record (for example `studio.<domain>`) at the server, then an nginx site:
+- Setup of the n8n workflow, Supabase table and secrets: [n8n/README.md](../n8n/README.md).
+- Path: shop → n8n `dd-order` → studio `POST /api/orders` (header `X-DD-Order-Secret` = the studio's
+  `ORDER_API_SECRET`). The studio address is one field in the workflow's **Config** node, so moving to
+  a new droplet is a one-line change. The shop's URL never changes.
+- n8n reaches the studio over the internet, so the studio needs HTTPS on a domain before real orders
+  (the order secret travels in that request). nginx block for that:
 
   ```nginx
   server {
@@ -131,5 +133,6 @@ build and uses credits).
   }
   ```
 
-  then `certbot --nginx -d studio.example.com` (adds port 443 and the certificate) and set
-  `PUBLIC_URL=https://studio.example.com`. Keep `client_max_body_size` at 50m or base64 photos get 413.
+  then `certbot --nginx -d studio.example.com` and set `PUBLIC_URL=https://studio.example.com`.
+- While **Settings > studio review** is on, every order waits on the From photos page until you approve
+  the character, then the book starts.
