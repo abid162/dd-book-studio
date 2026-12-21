@@ -5,6 +5,8 @@ import { BlockList, isIP } from "node:net";
 import { z } from "zod";
 import { env } from "./env";
 import { storage } from "./storage";
+import { db } from "./db";
+import { COVER_PAGE } from "./types";
 import { PHOTO_FORMATS_LABEL, photoToPng, sniffPhoto } from "./photo-formats";
 import { HttpError } from "./services";
 import { TEMPLATE_KINDS } from "./settings";
@@ -198,15 +200,51 @@ export async function createOrder(input: unknown): Promise<{ code: 200 | 201; bo
   try { return await p; } finally { creating.delete(key); }
 }
 
-/** What the shop may show: status and a reason if the photo was rejected (then the buyer sends a new photo). */
+/** How long the image links in an order status stay valid. */
+const IMAGE_LINK_SECONDS = 7 * 24 * 3600;
+const absolute = (u: string) => (u.startsWith("/") ? env().PUBLIC_URL + u : u);
+
+/**
+ * What the shop may show the customer. Images appear in this order, each once it is final:
+ *   avatar_url     the child's head-and-shoulders portrait in the book's style (after the studio approves it,
+ *                  while studio review is on), character_url the full-body character with the same timing,
+ *   cover_url      the book cover with the child, once the cover page is accepted.
+ * stage: avatar -> cover -> book -> complete (or failed). Links are signed and valid for 7 days.
+ * The studio's review is internal: the shop only sees "running".
+ */
 export async function orderStatus(b: Build) {
+  const failed = b.status === "failed";
+  let avatar_url: string | null = null, character_url: string | null = null, cover_url: string | null = null;
+  let book_status: string | null = null;
+  if (b.status === "done") {
+    const paths = [b.portrait, b.ref_full].filter((p): p is string => !!p);
+    const urls = paths.length ? await storage().signedUrls(paths, IMAGE_LINK_SECONDS).catch(() => ({} as Record<string, string>)) : {};
+    avatar_url = b.portrait && urls[b.portrait] ? absolute(urls[b.portrait]) : null;
+    character_url = b.ref_full && urls[b.ref_full] ? absolute(urls[b.ref_full]) : null;
+  }
+  if (b.run_id) {
+    const [run, cover] = await Promise.all([db().getRun(b.run_id), db().getPageRun(b.run_id, COVER_PAGE)]);
+    book_status = run?.status ?? null;
+    if (cover?.step === "done" && cover.current_final_path) {
+      cover_url = absolute(await storage().signedUrl(cover.current_final_path, IMAGE_LINK_SECONDS).catch(() => "")) || null;
+    }
+  }
+  const stage = failed ? "failed"
+    : !avatar_url ? "avatar"
+    : !cover_url ? "cover"
+    : book_status === "done" ? "complete"
+    : "book";
   return {
     order_ref: b.order_ref,
-    // the studio's review is internal: the shop only sees "in progress"
     status: b.status === "awaiting_review" ? "running" : b.status,
+    stage,
     step: b.step,
-    needs_new_photo: b.status === "failed" && /^Photo not usable/.test(b.error ?? ""),
-    message: b.status === "failed" ? b.error : null,
+    needs_new_photo: failed && /^Photo not usable/.test(b.error ?? ""),
+    message: failed ? b.error : null,
+    avatar_url,
+    character_url,
+    cover_url,
+    book_status,
     run_id: b.run_id,
   };
 }

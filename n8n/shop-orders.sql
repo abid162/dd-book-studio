@@ -19,6 +19,12 @@ create table if not exists public.shop_orders (
 );
 create index if not exists shop_orders_status_idx on public.shop_orders (status, updated_at);
 
+-- v3 (open webhook): the private token behind each order's status link, and the sender's IP for rate limits.
+-- Safe to run again on a table made by the first version.
+alter table public.shop_orders add column if not exists status_token text;
+alter table public.shop_orders add column if not exists client_ip text;
+create index if not exists shop_orders_created_idx on public.shop_orders (created_at);
+
 -- Only the service key (n8n) may touch it.
 alter table public.shop_orders enable row level security;
 
