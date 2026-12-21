@@ -142,7 +142,7 @@ made from the likeness sheet alone and the build is flagged. Buyer photos are de
 `photo_retention_days` after the build finishes. Build state is JSON in `pipeline-runs/builds/` (no schema
 change). Dashboard: **From photos**. Shop: `POST /.netlify/functions/orders` with header
 `X-DD-Order-Secret` and `{ order_ref, child_name, kind, photos: [base64 of any supported format], consent: true }`; `GET ?ref=`
-returns the status (and whether a new photo is needed). Test: `npm run mock:photo`.
+returns the status (and whether a new photo is needed). The self-hosted server also serves it at `/api/orders`; it accepts `photo_urls` (https links) instead of base64 and is idempotent per `order_ref`. Spec for the shop team: [docs/ORDER_WEBHOOK.md](docs/ORDER_WEBHOOK.md). Test: `npm run mock:photo`.
 
 ## Files
 
