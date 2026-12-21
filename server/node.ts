@@ -201,6 +201,8 @@ const server = createServer(async (req, res) => {
     }
     const fn = /^\/\.netlify\/functions\/([\w-]+)\/?$/.exec(pathname);
     if (fn) await handleFunction(fn[1], req, res);
+    // Stable public path for the shop's order webhook (same handler).
+    else if (/^\/api\/orders\/?$/.test(pathname)) await handleFunction("orders", req, res);
     else if (req.method === "GET" || req.method === "HEAD") serveStatic(pathname, req, res);
     else send(res, 405, "method not allowed");
   } catch (err) {

@@ -198,7 +198,29 @@ let girlRun: string | null = null;
   const noConsent = await fn(new Request("http://x/", { method: "POST", headers: { "x-dd-order-secret": "order-secret-123" }, body: JSON.stringify({ ...body, order_ref: "SHOP-1002", consent: false }) }));
   check("order API needs the secret and consent", no.status === 401 && wrong.status === 401 && ok.status === 201 && noConsent.status === 400, `${no.status} ${wrong.status} ${ok.status} ${noConsent.status}`);
   const dup = await fn(new Request("http://x/", { method: "POST", headers: { "x-dd-order-secret": "order-secret-123" }, body: JSON.stringify(body) }));
-  check("the same order cannot start twice", dup.status === 409);
+  const dj = await dup.json() as { duplicate?: boolean; order_ref?: string };
+  check("a webhook retry of the same order returns the first build (200, duplicate)", dup.status === 200 && dj.duplicate === true && dj.order_ref === "SHOP-1001", `${dup.status} ${JSON.stringify(dj)}`);
+  // two deliveries at the same moment still start one build
+  const H2 = { "x-dd-order-secret": "order-secret-123" };
+  const race = await Promise.all([0, 1].map(() => fn(new Request("http://x/", { method: "POST", headers: H2, body: JSON.stringify({ ...body, order_ref: "SHOP-RACE" }) }))));
+  const raceBuilds = (await cb.listBuilds()).filter((e) => e.order_ref === "SHOP-RACE");
+  check("simultaneous retries start one build", race.map((r) => r.status).sort().join() === "200,201" && raceBuilds.length === 1, `${race.map((r) => r.status)} builds=${raceBuilds.length}`);
+  // photo given as a link instead of base64
+  const { createServer } = await import("node:http");
+  const jpg = Buffer.from(photoB64, "base64");
+  const srv = createServer((req, res) => {
+    if (req.url === "/kid.jpg") { res.writeHead(200, { "content-type": "image/jpeg" }); res.end(jpg); }
+    else if (req.url === "/moved") { res.writeHead(302, { location: "/kid.jpg" }); res.end(); }
+    else { res.writeHead(404); res.end(); }
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const base = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+  const viaUrl = await fn(new Request("http://x/", { method: "POST", headers: H2, body: JSON.stringify({ order_ref: "SHOP-URL", child_name: "Yusuf", kind: "boy", photo_urls: [`${base}/moved`], consent: true }) }));
+  const missing = await fn(new Request("http://x/", { method: "POST", headers: H2, body: JSON.stringify({ order_ref: "SHOP-URL404", child_name: "Yusuf", kind: "boy", photo_urls: [`${base}/nope.jpg`], consent: true }) }));
+  const none = await fn(new Request("http://x/", { method: "POST", headers: H2, body: JSON.stringify({ order_ref: "SHOP-NONE", child_name: "Yusuf", kind: "boy", consent: true }) }));
+  srv.close();
+  const mj = await missing.json() as { error?: string };
+  check("photo_urls are downloaded (redirects followed); a dead link or no photo is a 400", viaUrl.status === 201 && missing.status === 400 && /Photo link 1/.test(mj.error ?? "") && none.status === 400, `${viaUrl.status} ${missing.status} ${none.status} ${mj.error}`);
   const b = (await cb.findBuildByOrder("SHOP-1001"))!;
   await until(b.id, (x) => x.status !== "running");
   const st = await fn(new Request("http://x/?ref=SHOP-1001", { headers: { "x-dd-order-secret": "order-secret-123" } }));
