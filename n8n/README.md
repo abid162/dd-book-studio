@@ -3,13 +3,17 @@
 `dd-shop-orders.workflow.json` sits between the shop website and the studio server:
 
 ```
-shop ──POST /webhook/dd-order──▶ n8n ──save──▶ Supabase shop_orders
-                                   └──POST {STUDIO_URL}/api/orders──▶ studio
-shop ──GET /webhook/dd-order-status?ref=──▶ n8n ──▶ studio (or the saved row)
+website ──POST /webhook/dd-order (open, CORS)──▶ n8n ──save──▶ Supabase shop_orders
+                                                 └──POST {STUDIO_URL}/api/orders (secret)──▶ studio
+website ──GET /webhook/dd-order-status?ref=&token=──▶ n8n ──▶ studio (avatar, cover links)
 every 10 min: rows in status received/retry ──▶ studio again
 ```
 
-- Checks the shop's secret (n8n answers 403 without it) and the fields, so bad input gets a 400 at once.
+- Open webhooks (the form can post from the browser). Abuse limits instead of a secret: field and size
+  checks, at most `MAX_NEW_ORDERS_PER_IP_PER_HOUR` (3) new orders per IP and `MAX_NEW_ORDERS_PER_HOUR`
+  (30) in total (429 after that). Repeats of a known `order_ref` are never limited.
+- Each new order gets a private status token; the status webhook answers only with it, and never shows
+  internal ids. The studio answer carries `avatar_url`, `character_url` and `cover_url` (signed links).
 - Base64 photos go to the private `shop-orders` bucket and reach the studio as 30-day signed links, so
   every saved order can be replayed.
 - Saves the order (upsert on `order_ref`) **before** calling the studio, then answers the shop with the
@@ -22,19 +26,20 @@ Spec for the shop team: [docs/ORDER_WEBHOOK.md](../docs/ORDER_WEBHOOK.md).
 ## Setup (once)
 
 1. **Supabase**: run [`shop-orders.sql`](shop-orders.sql) in the SQL editor of project
-   `gssqvpaechyhqojmvzob`. It creates table `shop_orders` and the private bucket `shop-orders`.
+   `gssqvpaechyhqojmvzob`. It creates table `shop_orders` and the private bucket `shop-orders`, and
+   adds the v3 columns (`status_token`, `client_ip`). Safe to run again.
 2. **n8n > Workflows > Import from file**: pick `dd-shop-orders.workflow.json`.
-3. Create 3 credentials and pick them on the nodes that show a red warning:
-   - **DD shop -> n8n secret** (Header Auth): Name `X-DD-Order-Secret`, Value = a new secret
-     (`openssl rand -hex 32`). This is the one you give the shop team. Used by both webhook nodes.
+3. Credentials (already in the file as **DD StoryBook** for Supabase and **DD studio order secret**
+   for the studio; pick them again if n8n shows a red warning):
    - **DD studio order secret** (Header Auth): Name `X-DD-Order-Secret`, Value = `ORDER_API_SECRET`
-     from `/etc/dd-book-studio.env` on the studio server. Used by **Forward to studio** and **Ask studio**.
-   - **DD Supabase (service key)** (Supabase API): Host `https://gssqvpaechyhqojmvzob.supabase.co`,
-     Service Role Secret = the service key. Used by every node that talks to Supabase.
-4. **Config** node: set `STUDIO_URL` (no trailing slash). Today `http://161.35.163.169:8090`; once the
-   studio has HTTPS, `https://studio.<domain>`.
-5. **Publish/activate** the workflow. Give the shop team the production URL
-   `https://cleartwo.app.n8n.cloud/webhook/dd-order` (not the `/webhook-test/` one).
+     from `/etc/dd-book-studio.env`. Used by **Forward to studio** and **Ask studio**.
+   - **DD StoryBook** (Supabase API): the project's URL and service key. Used by every Supabase node.
+   The shop needs no credential any more.
+4. **Config** node: `STUDIO_URL` (no trailing slash; today `http://161.35.163.169:8090`, later
+   `https://studio.<domain>`), `N8N_WEBHOOK_BASE` (used to build the status link), and the two limits.
+   On the **Shop order** and **Order status** webhooks, set Options > Allowed Origins to the shop's
+   domain (`*` until you know it).
+5. **Publish/activate** the workflow. The shop uses `https://cleartwo.app.n8n.cloud/webhook/dd-order`.
 
 ## Day to day
 
@@ -46,7 +51,8 @@ Spec for the shop team: [docs/ORDER_WEBHOOK.md](../docs/ORDER_WEBHOOK.md).
 
 ## Tested
 
-Run against a local n8n 2.50 with the studio in mock mode and a stand-in for Supabase: wrong secret
-(403), invalid fields (400), order with a photo link (201), order with a base64 photo (uploaded, signed,
-201), dead photo link (400, saved as `rejected`), studio down (202 `queued`, saved as `retry`), the timer
-resending it once the studio was back (201, `accepted`), and the status webhook for each case.
+Local n8n 2.50 with the studio in mock mode and a stand-in for Supabase: CORS preflight from another
+origin (204 + Allow-Origin), open order with a photo link (201 + status link), base64 photo, repeat
+(200 duplicate, no token), wrong token (404), polling until `avatar_url` then `cover_url` appeared,
+4th new order from one IP (429) while another IP still gets 201, studio down (202 queued with a status
+link, status says queued), invalid fields (400).

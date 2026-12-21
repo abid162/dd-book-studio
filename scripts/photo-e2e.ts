@@ -231,6 +231,14 @@ let girlRun: string | null = null;
   const st = await fn(new Request("http://x/?ref=SHOP-1001", { headers: { "x-dd-order-secret": "order-secret-123" } }));
   const sj = await st.json() as { status: string; run_id: string | null; preview?: unknown };
   check("order status shows the run and no character previews", st.status === 200 && sj.status === "done" && !!sj.run_id && sj.preview === undefined, JSON.stringify(sj));
+  type OS = { stage: string; avatar_url: string | null; character_url: string | null; cover_url: string | null; book_status: string | null };
+  const os = sj as unknown as OS;
+  check("a finished character gives the shop avatar and character links first", !!os.avatar_url && !!os.character_url && ["cover", "book"].includes(os.stage), `${os.stage} ${os.avatar_url?.slice(0, 60)}`);
+  const getStatus = async () => (await (await fn(new Request("http://x/?ref=SHOP-1001", { headers: { "x-dd-order-secret": "order-secret-123" } }))).json()) as OS;
+  let cov = await getStatus();
+  for (let t0 = Date.now(); !cov.cover_url && Date.now() - t0 < 120_000; cov = await getStatus()) { await dispatch({ allowSleep: false }); await sleep(150); }
+  const coverFile = cov.cover_url ? new URL(cov.cover_url, "http://x").searchParams.get("path") : null;
+  check("the cover link appears once the cover page is accepted", !!cov.cover_url && cov.stage !== "avatar" && !!coverFile && await storage().exists(coverFile), `${cov.stage} ${cov.book_status} ${coverFile}`);
   const dash = (await import("../netlify/functions/builds")).default;
   const unauth = await dash(new Request("http://x/.netlify/functions/builds"));
   check("dashboard builds API needs the login cookie", unauth.status === 401);
