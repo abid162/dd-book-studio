@@ -66,6 +66,11 @@ values of the secret variables.
   Claude is called only at decision points, each as a short independent call with a cached system
   prompt and cached reference images (`src/server/claude.ts`). Every call is logged to `agent_log`
   with tokens and cost (prices in `src/lib/pricing.ts`, editable in Settings).
+- **Open-source layers** (`docs/LAYER_SPLIT.md`): pages with `"layers": "open"` in
+  `config/pages.json` (page 5) get their characters layer from BiRefNet and their background from
+  LaMa on the server (`dd-layersplit` worker) instead of the Canva files, and the PDF's front copy of
+  the art gets a fresh cut-out of the finished page's characters, so they stand in front of the
+  lettering.
 - **Background lock.** The final render is a full-page image edit, and the image model redraws
   the whole page (slight zoom and shift, new clouds and trees, sometimes behind the text). After
   every final/fallback render, `src/server/lock.ts` rebuilds the page in code: pixels outside the

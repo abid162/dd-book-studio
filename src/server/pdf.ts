@@ -3,19 +3,22 @@ import { bookConfig } from "./config";
 import { db } from "./db";
 import { decodeImage, encodeJpeg, resize, type RGBA } from "./image";
 import { storage } from "./storage";
-import { logEvent, maskPathFor } from "./state-machine";
+import { logEvent } from "./state-machine";
+import { finalMasks } from "./services";
 
 /** Server-side variant of the browser assembly (pure JS resize + JPEG q93). */
 export async function assembleServerSide(runId: string) {
   const prs = (await db().listPageRuns(runId)).filter((p) => p.final_approved && p.current_final_path);
   const source = await storage().download(bookConfig().source_pdf);
+  const masks = await finalMasks(prs);
   const res = await assemblePdf(
     source,
     prs.map((p) => ({
       page: p.page,
+      layered: masks.get(p.page)?.layered ?? false,
       makeJpeg: async (w, h) => encodeJpeg(resize(decodeImage(await storage().download(p.current_final_path!)), w, h), 93),
       makeMasks: async (w, h) => {
-        const mp = maskPathFor(p.current_final_path!);
+        const mp = masks.get(p.page)?.path;
         if (!mp || !(await storage().exists(mp))) return null;
         return splitMasks(resize(decodeImage(await storage().download(mp)), w, h));
       },

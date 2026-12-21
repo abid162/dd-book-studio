@@ -22,7 +22,8 @@
     "start": "node dist-server/server.mjs",
     "package:selfhost": "bash deploy/package.sh",
     "selfhost:smoke": "tsx scripts/selfhost-smoke.ts",
-    "test:openrouter": "tsx scripts/openrouter-wire-test.ts"
+    "test:openrouter": "tsx scripts/openrouter-wire-test.ts",
+    "test:layersplit": "tsx scripts/layersplit-e2e.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",
@@ -36,6 +37,7 @@
     "jpeg-js": "^0.4.4",
     "libheif-js": "^1.23.7",
     "lucide-react": "^1.93.0",
+    "onnxruntime-node": "^1.31.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "pngjs": "^7.0.0",

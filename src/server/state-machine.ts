@@ -21,6 +21,7 @@ import {
 import { decodeImage, encodePng } from "./image";
 import { describeLock, lockBackground, type LockStats } from "./lock";
 import { boxesInGenInput, boxMask, mergeBoxes, pageTextBoxes, textAreaClause } from "./textBoxes";
+import { ensureFrontMask, ensurePageLayers } from "./layers";
 import { COVER_PAGE, type Character, type Job, type JobKind, type PageRun, type Run } from "./types";
 
 export const WAITING_STEPS = ["generate", "review_comp", "qc", "final", "fallback"] as const;
@@ -281,6 +282,11 @@ async function step(ctx: Ctx, pr: PageRun): Promise<boolean> {
     case "pending": {
       // a reset page (no generated image yet) starts with a clean memory; a human retry keeps it
       const mem = pr.current_gen_path ? memOf(await latestJob(run.id, ctx.page)) : FRESH;
+      if (!isCover && pageConfig(ctx.page).layers === "open") {
+        const t = Date.now();
+        const meta = await ensurePageLayers(ctx.page);
+        if (meta && Date.parse(meta.made_at) >= t) await log(run.id, ctx.page, `Made this page's layers with the open-source split (BiRefNet characters, LaMa background) in ${meta.seconds} s.`);
+      }
       await startGenerate(ctx, pr, mem);
       return false;
     }
@@ -564,6 +570,10 @@ export async function lockFinal(page: number, compPath: string, renderPath: stri
   const path = `${base}_locked.png`;
   await st.upload(path, encodePng(res.image), "image/png");
   await st.upload(maskPathFor(path)!, encodePng(res.masks), "image/png");
+  if (pc.layers === "open") {
+    // the PDF's front copy gets a cut-out of the finished page's characters (best effort: assembly retries)
+    try { await ensureFrontMask(page, path); } catch (e) { console.error(`front mask for page ${page}: ${(e as Error).message}`); }
+  }
   return { path, stats: res.stats };
 }
 

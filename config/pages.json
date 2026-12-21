@@ -113,7 +113,8 @@
       "scene": "The bear rides a turquoise scooter, the child sits behind him holding a red balloon and laughing, and Moo sits at the back waving, with a dust cloud on a dirt road.",
       "orig_desc": "The bear drives a turquoise scooter toward the viewer, the boy sits in the middle holding a red balloon, Moo at the back. The layer contains the riders together.",
       "front_note": "default",
-      "cut_off_bottom": false
+      "cut_off_bottom": false,
+      "layers": "open"
     },
     {
       "page": 6,

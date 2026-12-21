@@ -1,0 +1,46 @@
+[Unit]
+Description=DD Book Studio layer-split worker (BiRefNet + LaMa on CPU, 127.0.0.1:5177)
+After=network-online.target
+
+[Service]
+Type=simple
+User=ddstudio
+Group=ddstudio
+WorkingDirectory=/opt/dd-layersplit/app
+Environment=NODE_ENV=production
+Environment=LAYERSPLIT_HOST=127.0.0.1
+Environment=LAYERSPLIT_PORT=5177
+Environment=LAYERSPLIT_MODELS=/opt/dd-layersplit/models
+Environment=LAYERSPLIT_THREADS=2
+# fewer malloc arenas: the worker hands memory back after a job instead of keeping it
+Environment=MALLOC_ARENA_MAX=2
+EnvironmentFile=-/etc/dd-layersplit.env
+ExecStart=/usr/bin/node /opt/dd-layersplit/app/layersplit.mjs
+Restart=on-failure
+RestartSec=5
+
+# One job at a time; a job peaks at about 1.9 GB (BiRefNet) and then gives the memory back.
+# If a job ever goes past the limit, only this worker is stopped (and restarted), never the
+# dashboard, n8n or the other sites. It runs at low priority so they stay responsive.
+MemoryMax=2600M
+MemorySwapMax=0
+CPUQuota=180%
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dd-layersplit
+
+[Install]
+WantedBy=multi-user.target
