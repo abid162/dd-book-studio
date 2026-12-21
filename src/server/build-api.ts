@@ -109,7 +109,18 @@ const OrderSchema = z.object({
 /** Addresses a photo link may never point at (this server, its LAN, cloud metadata). */
 const PRIVATE = new BlockList();
 for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 3]] as const) PRIVATE.addSubnet(net, bits, "ipv4");
-for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8], ["::ffff:0:0", 96]] as const) PRIVATE.addSubnet(net, bits, "ipv6");
+// No "::ffff:0:0/96" rule: Node's BlockList checks every IPv4 address against it too, which would block them all.
+// IPv4-mapped IPv6 addresses are unwrapped in isPrivateAddress instead.
+for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]] as const) PRIVATE.addSubnet(net, bits, "ipv6");
+
+/** True for loopback, LAN, link-local, CGNAT, multicast and other non-public addresses. */
+export function isPrivateAddress(address: string): boolean {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+  if (mapped) return isPrivateAddress(mapped[1]);
+  const family = isIP(address);
+  if (!family) return true;
+  return PRIVATE.check(address, family === 6 ? "ipv6" : "ipv4");
+}
 const FETCH_TIMEOUT_MS = 20_000;
 
 async function assertPublicHost(url: URL) {
@@ -119,7 +130,7 @@ async function assertPublicHost(url: URL) {
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const addrs = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookup(host, { all: true });
   if (!addrs.length) throw new Error("the host does not resolve");
-  for (const a of addrs) if (PRIVATE.check(a.address, a.family === 6 ? "ipv6" : "ipv4")) throw new Error("the link points at a private address");
+  for (const a of addrs) if (isPrivateAddress(a.address)) throw new Error(`the link points at a private address (${a.address})`);
 }
 
 /** Downloads one buyer photo from a public https link (max 3 redirects, MAX_PHOTO_BYTES, 20 s). */
