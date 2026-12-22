@@ -25,6 +25,11 @@ alter table public.shop_orders add column if not exists status_token text;
 alter table public.shop_orders add column if not exists client_ip text;
 create index if not exists shop_orders_created_idx on public.shop_orders (created_at);
 
+-- v4: the customer's order details, sent on the same URL after they saw the avatar and cover.
+alter table public.shop_orders add column if not exists details jsonb;
+alter table public.shop_orders add column if not exists shop_order_id text;
+alter table public.shop_orders add column if not exists details_at timestamptz;
+
 -- Only the service key (n8n) may touch it.
 alter table public.shop_orders enable row level security;
 

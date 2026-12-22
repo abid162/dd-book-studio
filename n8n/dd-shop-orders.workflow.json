@@ -10,7 +10,7 @@
           "allowedOrigins": "*"
         }
       },
-      "id": "d0c378d7-4434-4d3b-9f5b-635cae70b27d",
+      "id": "40071580-a467-4b9a-ad42-7ca5b7d6c865",
       "name": "Shop order",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
@@ -18,7 +18,7 @@
         0,
         0
       ],
-      "webhookId": "6674f0bf-73c9-44cd-b8d3-c3480ae57ebc",
+      "webhookId": "b0e50027-27cc-4bd9-afab-873068bbfbfe",
       "notes": "Open (no secret): the website's form posts here from the browser. Set Allowed Origins to the shop's domain once known."
     },
     {
@@ -30,7 +30,7 @@
           "allowedOrigins": "*"
         }
       },
-      "id": "9ea2c54e-9ec7-4474-b33a-2006e55c106a",
+      "id": "7cf82584-8db9-49f5-b614-69cc949fc756",
       "name": "Order status",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
@@ -38,7 +38,7 @@
         0,
         300
       ],
-      "webhookId": "2d763ac3-ba4f-4e00-977b-b29655b90fff",
+      "webhookId": "77c854f9-04fa-435c-a97b-ebf7a5f2c2e4",
       "notes": "Open, but needs the order's private status token (returned only to whoever created the order)."
     },
     {
@@ -52,7 +52,7 @@
           ]
         }
       },
-      "id": "67d975ad-1d3d-455e-8f89-49664f8f7d4a",
+      "id": "7c4a6e48-9650-47b1-9a64-47883c8511a4",
       "name": "Every 10 minutes",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -67,43 +67,43 @@
         "assignments": {
           "assignments": [
             {
-              "id": "3d6975f9-54c7-4e2d-9295-02d1966f0a00",
+              "id": "047e1d6d-0267-4714-a12a-071872f89476",
               "name": "STUDIO_URL",
               "value": "http://161.35.163.169:8090",
               "type": "string"
             },
             {
-              "id": "c1785ded-9b9f-4c8c-8a7f-ff199d3710b3",
+              "id": "9394e562-a167-4e18-a75a-35f8996bf1d1",
               "name": "SUPABASE_URL",
               "value": "https://gssqvpaechyhqojmvzob.supabase.co",
               "type": "string"
             },
             {
-              "id": "7c0226c3-847d-4dd3-a0a5-d216bd68cd7c",
+              "id": "0ba2d3ee-e135-4059-ade2-e4fff58051d3",
               "name": "PHOTO_BUCKET",
               "value": "shop-orders",
               "type": "string"
             },
             {
-              "id": "42f64858-d12c-4159-aa9c-3bc46893fcbe",
+              "id": "e6fb3213-7f44-44e4-91aa-eb246a3a32be",
               "name": "MAX_ATTEMPTS",
               "value": 30,
               "type": "number"
             },
             {
-              "id": "8fe7358e-5f84-42f7-9d0d-2dab80563c3b",
+              "id": "d2968de6-a821-406e-87b5-65c78de7e435",
               "name": "N8N_WEBHOOK_BASE",
               "value": "https://cleartwo.app.n8n.cloud/webhook",
               "type": "string"
             },
             {
-              "id": "77f475d3-ae8b-4448-a39d-c715818bd89e",
+              "id": "c80ee8c1-cc02-4507-b12c-4f2cfc517ac7",
               "name": "MAX_NEW_ORDERS_PER_IP_PER_HOUR",
               "value": 3,
               "type": "number"
             },
             {
-              "id": "cddfbee6-ffa1-4361-b0d3-eb340a89b649",
+              "id": "26ffb3b6-e478-46d8-8415-4f158a96b269",
               "name": "MAX_NEW_ORDERS_PER_HOUR",
               "value": 30,
               "type": "number"
@@ -113,7 +113,7 @@
         "includeOtherFields": false,
         "options": {}
       },
-      "id": "aec986e9-5d1e-431a-97aa-44862ebb802e",
+      "id": "d2c02d05-5c2c-453f-9125-2377d3f60313",
       "name": "Config",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
@@ -126,24 +126,25 @@
     {
       "parameters": {
         "mode": "expression",
-        "numberOutputs": 3,
-        "output": "={{ $('Shop order').isExecuted ? 0 : ($('Order status').isExecuted ? 1 : 2) }}",
+        "numberOutputs": 4,
+        "output": "={{ $('Shop order').isExecuted ? ({ status: 1, details: 3 }[String($('Shop order').first().json.body?.action ?? '').toLowerCase()] ?? 0) : ($('Order status').isExecuted ? 1 : 2) }}",
         "options": {}
       },
-      "id": "ab6258e0-b9da-4f07-9f9d-0de6964360a7",
+      "id": "eabd0487-b2ea-4353-a228-c8afcf3d5e0b",
       "name": "Which trigger?",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
       "position": [
         460,
         300
-      ]
+      ],
+      "notes": "One URL (POST dd-order) for everything the website sends. body.action: none or 'create' = new order, 'status' = status, 'details' = customer details. GET dd-order-status still works."
     },
     {
       "parameters": {
         "jsCode": "// Same rules as the studio, so the shop gets a clear 400 straight away.\nconst b = $('Shop order').first().json.body ?? {};\nconst errors = [];\nconst order_ref = String(b.order_ref ?? '').trim();\nif (!/^[\\w.\\-#]{1,80}$/.test(order_ref)) errors.push('order_ref: 1-80 characters, letters, digits, _ . - #');\nconst child_name = String(b.child_name ?? '').trim();\nif (!/^[\\p{L} '\\-]{1,24}$/u.test(child_name)) errors.push('child_name: 1-24 letters, spaces, apostrophes and dashes');\nconst kind = String(b.kind ?? '');\nif (!['boy', 'girl', 'girl_hijab'].includes(kind)) errors.push('kind: boy, girl or girl_hijab');\nconst photo_urls = Array.isArray(b.photo_urls) ? b.photo_urls.map((u) => String(u).trim()) : [];\nconst photos_b64 = Array.isArray(b.photos) ? b.photos.map(String) : [];\nconst total = photo_urls.length + photos_b64.length;\nif (total < 1 || total > 2) errors.push('send 1 or 2 photos in total (photo_urls and/or photos)');\nif (photo_urls.some((u) => !/^https?:\\/\\/\\S+$/i.test(u))) errors.push('photo_urls: full https links');\nif (photos_b64.some((p) => p.length < 100)) errors.push('photos: base64 image data');\nif (photos_b64.some((p) => p.length > 21000000)) errors.push('photos: each photo at most 15 MB');\nif (photo_urls.some((u) => u.length > 2000)) errors.push('photo_urls: link too long');\nif (b.consent !== true) errors.push('consent must be true');\nconst extra = { ...b };\nfor (const k of ['order_ref', 'child_name', 'kind', 'photo_urls', 'photos', 'consent']) delete extra[k];\nfor (const k of Object.keys(extra)) if (JSON.stringify(extra[k] ?? null).length > 2000) delete extra[k];\nreturn [{ json: { ok: errors.length === 0, errors, order: { order_ref, child_name, kind }, photo_urls, photos_b64, extra } }];"
       },
-      "id": "6477baa1-c49d-42ea-810f-30048ffe3c69",
+      "id": "283b83d9-c791-40f8-8f32-cafc9aefbce4",
       "name": "Validate order",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -163,7 +164,7 @@
           },
           "conditions": [
             {
-              "id": "7fe41d02-1d70-4985-9abe-c2c2db80ff5b",
+              "id": "ac1b8476-f730-4cc0-9341-3abaa33eaa3e",
               "leftValue": "={{ $json.ok }}",
               "rightValue": "",
               "operator": {
@@ -177,7 +178,7 @@
         },
         "options": {}
       },
-      "id": "636e5633-6a95-43ba-baa7-cf331d74fde5",
+      "id": "cb96f649-327c-4303-842f-c283ad807ad0",
       "name": "Valid?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
@@ -194,7 +195,7 @@
           "responseCode": 400
         }
       },
-      "id": "22a1bee1-fd93-4d35-8645-e990a55efbe3",
+      "id": "808c5871-2648-4cc2-b5bc-850a14364c3f",
       "name": "Reply 400 invalid",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -224,7 +225,7 @@
           ]
         }
       },
-      "id": "deb0f725-078e-4144-bfb9-6bfa91599734",
+      "id": "30746550-8321-47f5-a212-f56141d006bc",
       "name": "Find order",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -265,7 +266,7 @@
           ]
         }
       },
-      "id": "fb30bf3b-53e7-41c5-b3b1-3fe6e9386bfb",
+      "id": "0f3ce655-f43a-4521-a6c0-3ca66345ffcd",
       "name": "Recent orders",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -286,7 +287,7 @@
       "parameters": {
         "jsCode": "// Abuse limits for the open webhook (no secret in the browser): new orders per IP and per hour.\n// Repeats of an existing order_ref are never limited. The studio's review is the last safety net.\nconst cfg = $('Config').first().json;\nconst v = $('Validate order').first().json;\nconst h = $('Shop order').first().json.headers ?? {};\nconst ip = String(h['cf-connecting-ip'] ?? h['x-real-ip'] ?? String(h['x-forwarded-for'] ?? '').split(',')[0] ?? '').trim() || 'unknown';\nconst existing = $('Find order').first().json;\nconst known = !!existing.order_ref;\nconst recent = $('Recent orders').all().map((i) => i.json).filter((r) => r.order_ref && r.order_ref !== v.order.order_ref);\nconst perIp = recent.filter((r) => r.client_ip === ip).length;\nlet limited = null;\nif (!known && recent.length >= Number(cfg.MAX_NEW_ORDERS_PER_HOUR)) limited = 'Too many orders right now. Please try again in an hour.';\nelse if (!known && ip !== 'unknown' && perIp >= Number(cfg.MAX_NEW_ORDERS_PER_IP_PER_HOUR)) limited = 'Too many orders from this connection. Please try again in an hour.';\nconst bytes = new Uint8Array(24);\nif (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);\nelse for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);\nconst token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');\nreturn [{ json: {\n  ...v, ok: !limited, limited, client_ip: ip,\n  // a new order (or a re-sent rejected one) gets a fresh private status token; repeats never see it\n  fresh: !known || existing.status === 'rejected',\n  token,\n} }];"
       },
-      "id": "90d8f861-3f72-4768-9efb-654af172a1df",
+      "id": "04822ccc-9a26-45c6-9d4b-776e8b85d738",
       "name": "Gate",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -306,7 +307,7 @@
           },
           "conditions": [
             {
-              "id": "722cd5fe-c6bc-4e3b-bb44-244b9bd77ab7",
+              "id": "83e2ae95-5202-4d7b-989e-ef5ceba0a392",
               "leftValue": "={{ $json.ok }}",
               "rightValue": "",
               "operator": {
@@ -320,7 +321,7 @@
         },
         "options": {}
       },
-      "id": "4db5d37d-7b61-44c6-bd05-0d2fa51e0a05",
+      "id": "c60eb6e5-2182-4110-80bb-99656a4132c2",
       "name": "Allowed?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
@@ -337,7 +338,7 @@
           "responseCode": 429
         }
       },
-      "id": "15c99728-6e0d-4258-8019-b47ccd87b9d1",
+      "id": "dfacb224-abbb-451b-ac06-56a0cd05b2d5",
       "name": "Reply 429 limited",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -357,7 +358,7 @@
           },
           "conditions": [
             {
-              "id": "74277bdb-9e4a-4c9f-97e5-ac048174fb45",
+              "id": "8db4d3a2-400c-42f0-bbcf-ba7c27d46c45",
               "leftValue": "={{ $json.photos_b64.length > 0 }}",
               "rightValue": "",
               "operator": {
@@ -371,7 +372,7 @@
         },
         "options": {}
       },
-      "id": "a0a02adc-9d1d-4616-ac2b-fe0c43decc8e",
+      "id": "3fdc16cd-f3c5-44a2-8bcf-2a3f73369422",
       "name": "Base64 photos?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
@@ -384,7 +385,7 @@
       "parameters": {
         "jsCode": "// One item per base64 photo; stored in the private bucket and passed to the studio as signed links.\nconst v = $('Gate').first().json;\nreturn v.photos_b64.map((p, i) => {\n  const m = /^data:([^;,]+)[;,]/.exec(p);\n  return { json: {\n    n: i + 1,\n    path: `${v.order.order_ref.replace(/[^\\w.\\-]/g, '_')}/photo-${i + 1}-${Date.now()}`,\n    mimeType: m ? m[1] : 'application/octet-stream',\n    data: p.replace(/^data:[^,]*,/, ''),\n  } };\n});"
       },
-      "id": "a4dbec3c-e354-45e3-87b2-6f30e2f9726f",
+      "id": "21199d3d-0ce9-4cdf-94c3-e2cf68521762",
       "name": "Split photos",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -403,7 +404,7 @@
           "fileName": "={{ 'photo-' + $json.n }}"
         }
       },
-      "id": "6466269e-3436-479a-80e5-4a45506d511f",
+      "id": "b0a3cce7-a3be-4974-ac77-695565f2798a",
       "name": "Photo to file",
       "type": "n8n-nodes-base.convertToFile",
       "typeVersion": 1.1,
@@ -432,7 +433,7 @@
         "contentType": "binaryData",
         "inputDataFieldName": "photo"
       },
-      "id": "78647eb9-d4a7-4c4c-a848-0880353924dc",
+      "id": "c8bcf597-ca50-40a6-985c-6d6fc2458eb4",
       "name": "Upload photo",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -461,7 +462,7 @@
         "specifyBody": "json",
         "jsonBody": "={ \"expiresIn\": 2592000 }"
       },
-      "id": "895dc07d-6d0e-4a32-8352-3c011b6c752b",
+      "id": "61e71e49-abb7-40ab-aa5a-e90d835fb95c",
       "name": "Sign photo link",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -483,7 +484,7 @@
       "parameters": {
         "jsCode": "// The row saved in Supabase (the order inbox). Photos are always links from here on.\nconst g = $('Gate').first().json;\nconst base = $('Config').first().json.SUPABASE_URL.replace(/\\/+$/, '');\nlet photo_urls = [...g.photo_urls];\nif ($('Sign photo link').isExecuted) {\n  photo_urls = photo_urls.concat($('Sign photo link').all().map((i) => base + '/storage/v1' + i.json.signedURL));\n}\nconst row = { ...g.order, photo_urls, extra: g.extra, client_ip: g.client_ip, status: 'received', updated_at: new Date().toISOString() };\nif (g.fresh) row.status_token = g.token;\nreturn [{ json: row }];"
       },
-      "id": "dfd2dbe9-7e90-4737-9d6f-c4a685db0d8c",
+      "id": "f9e4781b-7870-43c0-a0f7-45461be5a5d1",
       "name": "Build order row",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -521,7 +522,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify($json) }}"
       },
-      "id": "18884e1a-579c-4454-a0f2-39730181df13",
+      "id": "bede7f7f-4c94-4bac-bb65-9ebfd536e967",
       "name": "Save order",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -572,7 +573,7 @@
           ]
         }
       },
-      "id": "197b7c51-682a-4b5f-93a9-d36645e44a4d",
+      "id": "a65fa1c3-b77b-4588-ad93-5af79975b1ed",
       "name": "Load orders to retry",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -607,7 +608,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ order_ref: $json.order_ref, child_name: $json.child_name, kind: $json.kind, photo_urls: $json.photo_urls, consent: true }) }}"
       },
-      "id": "73abe22c-851b-49bd-9563-fc7d57f72fb9",
+      "id": "973ec531-21a3-4159-84a1-774a68a4a3d9",
       "name": "Forward to studio",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -628,7 +629,7 @@
         "jsCode": "// accepted: the studio has the order (new or a repeat). rejected: the studio refused the input (bad photo file...).\n// retry: studio down, moved, overloaded or misconfigured; the 10-minute timer sends it again.\nconst r = $input.item.json;\nconst row = ($('Save order').isExecuted ? $('Save order') : $('Load orders to retry')).item.json;\nconst max = Number($('Config').first().json.MAX_ATTEMPTS);\nconst code = Number(r.statusCode ?? 0);\nconst body = r.body && typeof r.body === 'object' ? r.body : (r.body ? { raw: String(r.body).slice(0, 500) } : null);\nconst attempts = Number(row.attempts ?? 0) + 1;\nlet status;\nif (code === 200 || code === 201 || code === 409) status = 'accepted';           // 409 = older studio's \"already has a character\"\nelse if (code === 400 || code === 413 || code === 422) status = 'rejected';\nelse status = attempts >= max ? 'gave_up' : 'retry';\nconst error = status === 'accepted' ? null\n  : (body?.error ? String(body.error) + (body.issues ? ' ' + JSON.stringify(body.issues).slice(0, 300) : '') : (r.error?.message ?? `HTTP ${code}`));\nreturn { json: {\n  order_ref: row.order_ref,\n  patch: { status, attempts, last_code: code, last_error: error, studio_response: body, updated_at: new Date().toISOString() },\n  reply: status === 'accepted' ? { code: code === 409 ? 200 : code, body: { ...(body ?? {}), order_ref: row.order_ref, duplicate: code !== 201 } }\n       : status === 'rejected' ? { code: 400, body: { order_ref: row.order_ref, error: error ?? 'rejected by the studio', issues: body?.issues ?? null } }\n       : { code: 202, body: { order_ref: row.order_ref, status: 'queued', stage: 'avatar', duplicate: false, message: 'Received. Generation starts as soon as the studio server answers.' } },\n} };",
         "mode": "runOnceForEachItem"
       },
-      "id": "2a0caf08-994f-4efb-b90c-59b3f0419dc8",
+      "id": "c8a5738e-e9c0-4a9b-bfbf-fc177cb7d15a",
       "name": "Classify answer",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -642,7 +643,7 @@
         "jsCode": "// Hand the private status link only to whoever created this order (or re-sent it after a rejection,\n// or replaced a failed build with a new photo). Repeats of a running order never get it.\nconst c = $json;\nif (!$('Gate').isExecuted) return { json: c };\nconst g = $('Gate').first().json;\nconst cfg = $('Config').first().json;\nconst newBuild = c.patch.last_code === 201;\nconst give = c.patch.status !== 'rejected' && (g.fresh || newBuild);\nconst patch = { ...c.patch };\nif (newBuild && !g.fresh) patch.status_token = g.token;   // the failed build was replaced: old links stop working\nconst reply = { ...c.reply, body: { ...c.reply.body } };\ndelete reply.body.run_id; delete reply.body.step;\nif (give) {\n  reply.body.status_token = g.token;\n  reply.body.status_url = `${cfg.N8N_WEBHOOK_BASE.replace(/\\/+$/, '')}/dd-order-status?ref=${encodeURIComponent(c.order_ref)}&token=${g.token}`;\n}\nreturn { json: { ...c, patch, reply } };",
         "mode": "runOnceForEachItem"
       },
-      "id": "d3251c9a-6379-4aef-a027-e85e8acdc482",
+      "id": "1e6b0907-aa52-4572-acd3-f499a4b0d235",
       "name": "Status link",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -671,7 +672,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify($json.patch) }}"
       },
-      "id": "efc4094e-7cdf-48ad-bd8a-87ce2ecb3e61",
+      "id": "fcdc00bd-bec3-4b93-9772-7bfc7a429206",
       "name": "Update order",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -700,7 +701,7 @@
           },
           "conditions": [
             {
-              "id": "668deb0f-c08a-4620-802c-293a169dcc49",
+              "id": "c877ad29-c1cf-4104-a07d-776f6a5db12c",
               "leftValue": "={{ $('Shop order').isExecuted }}",
               "rightValue": "",
               "operator": {
@@ -714,7 +715,7 @@
         },
         "options": {}
       },
-      "id": "aaf5616c-45f7-4206-ba3b-a19c7635a0eb",
+      "id": "eb5dae4b-7d5a-417d-aa12-e83296c2d37f",
       "name": "From the shop?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
@@ -731,13 +732,26 @@
           "responseCode": "={{ $('Status link').first().json.reply.code }}"
         }
       },
-      "id": "a250c20a-7250-4aee-ae3f-e0de3202fd7a",
+      "id": "61563058-3d07-4417-8dfc-52956ab77b4b",
       "name": "Reply to shop",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
         4460,
         200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Status asked either by GET dd-order-status?ref=&token= or by POST dd-order {action:'status', order_ref, status_token}.\nconst get = $('Order status').isExecuted;\nconst src = get ? ($('Order status').first().json.query ?? {}) : ($('Shop order').first().json.body ?? {});\nreturn [{ json: { ref: String((get ? src.ref : src.order_ref) ?? '').trim(), token: String((get ? src.token : src.status_token) ?? '').trim() } }];"
+      },
+      "id": "4742f6f8-4eec-4abc-82be-1a527c919aed",
+      "name": "Status request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        300
       ]
     },
     {
@@ -752,7 +766,7 @@
           "parameters": [
             {
               "name": "order_ref",
-              "value": "=eq.{{ $('Order status').first().json.query.ref ?? '' }}"
+              "value": "=eq.{{ $json.ref }}"
             },
             {
               "name": "select",
@@ -761,12 +775,12 @@
           ]
         }
       },
-      "id": "1110175d-8610-428e-9b14-16b63af6afd6",
+      "id": "c6f3cc1a-1b8e-442c-88cd-282c07ac62c4",
       "name": "Load order row",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        700,
+        800,
         300
       ],
       "credentials": {
@@ -798,17 +812,17 @@
           "parameters": [
             {
               "name": "ref",
-              "value": "={{ $('Order status').first().json.query.ref ?? '' }}"
+              "value": "={{ $('Status request').first().json.ref }}"
             }
           ]
         }
       },
-      "id": "873bba90-44de-4853-88cf-1925f5a8c4d0",
+      "id": "05ca6c7b-5895-464f-9f75-acd2ddda42ad",
       "name": "Ask studio",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        920,
+        1000,
         300
       ],
       "credentials": {
@@ -821,14 +835,14 @@
     },
     {
       "parameters": {
-        "jsCode": "// Open endpoint: answers only with the order's private token, and never shows internal ids.\nconst q = $('Order status').first().json.query ?? {};\nconst ref = String(q.ref ?? '');\nconst token = String(q.token ?? '');\nconst row = $('Load order row').first().json;\nconst notFound = { code: 404, body: { error: 'Order not found' } };\nif (!row.order_ref || !row.status_token || token.length < 16 || token !== row.status_token) return [{ json: notFound }];\nconst s = $input.first().json;\nconst code = Number(s.statusCode ?? 0);\nconst empty = { avatar_url: null, character_url: null, cover_url: null, book_status: null };\nlet reply;\nif (row.status === 'rejected') reply = { code: 200, body: { order_ref: ref, status: 'failed', stage: 'failed', needs_new_photo: true, message: row.last_error, ...empty } };\nelse if (code === 200 && s.body && typeof s.body === 'object') { const b = { ...s.body }; delete b.run_id; delete b.step; reply = { code: 200, body: b }; }\nelse if (row.status === 'gave_up') reply = { code: 200, body: { order_ref: ref, status: 'queued', stage: 'avatar', needs_new_photo: false, message: 'Delayed: the studio did not answer. The team has been told.', ...empty } };\nelse reply = { code: 200, body: { order_ref: ref, status: 'queued', stage: 'avatar', needs_new_photo: false, message: null, ...empty } };\nreturn [{ json: reply }];"
+        "jsCode": "// Open endpoint: answers only with the order's private token, and never shows internal ids.\nconst { ref, token } = $('Status request').first().json;\nconst row = $('Load order row').first().json;\nconst notFound = { code: 404, body: { error: 'Order not found' } };\nif (!row.order_ref || !row.status_token || token.length < 16 || token !== row.status_token) return [{ json: notFound }];\nconst s = $input.first().json;\nconst code = Number(s.statusCode ?? 0);\nconst empty = { avatar_url: null, character_url: null, cover_url: null, book_status: null };\nlet reply;\nif (row.status === 'rejected') reply = { code: 200, body: { order_ref: ref, status: 'failed', stage: 'failed', needs_new_photo: true, message: row.last_error, ...empty } };\nelse if (code === 200 && s.body && typeof s.body === 'object') { const b = { ...s.body }; delete b.run_id; delete b.step; reply = { code: 200, body: b }; }\nelse if (row.status === 'gave_up') reply = { code: 200, body: { order_ref: ref, status: 'queued', stage: 'avatar', needs_new_photo: false, message: 'Delayed: the studio did not answer. The team has been told.', ...empty } };\nelse reply = { code: 200, body: { order_ref: ref, status: 'queued', stage: 'avatar', needs_new_photo: false, message: null, ...empty } };\nreturn [{ json: reply }];"
       },
-      "id": "f3eab458-876e-4166-a61c-323be9a30067",
+      "id": "bd335bf2-a3cc-4587-8f74-2e961c3a3647",
       "name": "Status answer",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1140,
+        1200,
         300
       ]
     },
@@ -840,13 +854,169 @@
           "responseCode": "={{ $json.code }}"
         }
       },
-      "id": "213f1d13-bf6b-4a50-b64f-4e9866cf9158",
+      "id": "acf263c9-0745-4b6f-963e-66bffcdaf616",
       "name": "Reply status",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        1360,
+        1400,
         300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.SUPABASE_URL }}/rest/v1/shop_orders",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "order_ref",
+              "value": "=eq.{{ String($('Shop order').first().json.body?.order_ref ?? '').trim() }}"
+            },
+            {
+              "name": "select",
+              "value": "order_ref,status_token"
+            }
+          ]
+        }
+      },
+      "id": "8aa73876-e93c-4335-b306-c3c9b4d52e49",
+      "name": "Load order (details)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        900
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "jNHXOGMRg7Es5587",
+          "name": "DD StoryBook"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// The customer's order details, sent after they saw the avatar and cover. Needs the order's private token.\n// Stored with the order (Supabase shop_orders); never starts or changes a build.\nconst b = $('Shop order').first().json.body ?? {};\nconst row = $('Load order (details)').first().json;\nconst token = String(b.status_token ?? '');\nif (!row.order_ref || !row.status_token || token.length < 16 || token !== row.status_token) {\n  return [{ json: { ok: false, code: 404, body: { error: 'Order not found (check order_ref and status_token)' } } }];\n}\nconst details = b.details;\nconst errors = [];\nif (!details || typeof details !== 'object' || Array.isArray(details)) errors.push('details: an object with the customer and order data');\nelse if (JSON.stringify(details).length > 20000) errors.push('details: at most 20 KB');\nconst shop_order_id = b.shop_order_id == null ? null : String(b.shop_order_id).trim();\nif (shop_order_id !== null && (shop_order_id.length < 1 || shop_order_id.length > 100)) errors.push('shop_order_id: 1-100 characters');\nif (errors.length) return [{ json: { ok: false, code: 400, body: { error: 'invalid input', issues: errors } } }];\nconst now = new Date().toISOString();\nconst patch = { details, details_at: now, updated_at: now };\nif (shop_order_id) patch.shop_order_id = shop_order_id;\nreturn [{ json: { ok: true, order_ref: row.order_ref, patch,\n  body: { order_ref: row.order_ref, details_saved: true, shop_order_id, saved_at: now } } }];"
+      },
+      "id": "cefc69d5-6055-4de2-8620-424bebf2f6b5",
+      "name": "Check details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        900
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "09a3953a-6909-487e-9ee7-cbfff60c3e14",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c10a021f-16c0-4a52-a1ef-07c91e784575",
+      "name": "Details ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        900
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Config').first().json.SUPABASE_URL }}/rest/v1/shop_orders",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "order_ref",
+              "value": "=eq.{{ $json.order_ref }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.patch) }}"
+      },
+      "id": "da722bb4-1907-4a2b-bd4a-f680876c750f",
+      "name": "Save details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        840
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "jNHXOGMRg7Es5587",
+          "name": "DD StoryBook"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Check details').first().json.body }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "62e93123-124a-434f-9815-728111fa1ef8",
+      "name": "Reply details saved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1580,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": "={{ $json.code }}"
+        }
+      },
+      "id": "54b8def5-16aa-4a36-b5ac-64a51e06f11c",
+      "name": "Reply details refused",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1360,
+        1000
       ]
     }
   ],
@@ -906,7 +1076,7 @@
         ],
         [
           {
-            "node": "Load order row",
+            "node": "Status request",
             "type": "main",
             "index": 0
           }
@@ -914,6 +1084,13 @@
         [
           {
             "node": "Load orders to retry",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load order (details)",
             "type": "main",
             "index": 0
           }
@@ -1150,6 +1327,17 @@
         ]
       ]
     },
+    "Status request": {
+      "main": [
+        [
+          {
+            "node": "Load order row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Load order row": {
       "main": [
         [
@@ -1177,6 +1365,57 @@
         [
           {
             "node": "Reply status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load order (details)": {
+      "main": [
+        [
+          {
+            "node": "Check details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check details": {
+      "main": [
+        [
+          {
+            "node": "Details ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Details ok?": {
+      "main": [
+        [
+          {
+            "node": "Save details",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply details refused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save details": {
+      "main": [
+        [
+          {
+            "node": "Reply details saved",
             "type": "main",
             "index": 0
           }
