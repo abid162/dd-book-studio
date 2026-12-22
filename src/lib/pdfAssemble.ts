@@ -185,6 +185,13 @@ export async function assemblePdf(
   source: Uint8Array,
   finals: Array<{
     page: number;
+    /**
+     * Open-source layers: the page is art, then the live text, then a front copy of the art whose
+     * soft mask becomes the characters' cut-out. Only that front copy (an image with a soft mask,
+     * drawn over a same-size base without one) gets the new mask; an image's own outline mask is
+     * never touched.
+     */
+    layered?: boolean;
     makeJpeg: (width: number, height: number) => Promise<Uint8Array>;
     makeMasks?: (width: number, height: number) => Promise<ChildMasks | null>;
   }>,
@@ -198,10 +205,14 @@ export async function assemblePdf(
     const layers = findPageArtLayers(doc, f.page);
     if (!layers.length) { skipped.push({ page: f.page, reason: "no image XObject on page" }); continue; }
     const jpeg = await f.makeJpeg(layers[0].width, layers[0].height);
+    const hasMask = (i: PageImageInfo) => (doc.context.lookup(i.ref) as PDFStream).dict.get(PDFName.of("SMask")) instanceof PDFRef;
+    const hasBase = layers.some((i) => !hasMask(i));
+    if (f.layered && !hasBase) skipped.push({ page: f.page, reason: "no front copy of the art on this page; the text stays on top of the characters" });
     for (const info of layers) {
-      const hasSMask = (doc.context.lookup(info.ref) as PDFStream).dict.get(PDFName.of("SMask")) instanceof PDFRef;
+      const hasSMask = hasMask(info);
       replaceImageStream(doc, info, jpeg);
       if (!hasSMask || !f.makeMasks) continue;
+      if (f.layered && !hasBase) continue;
       const sm = doc.context.lookup((doc.context.lookup(info.ref) as PDFStream).dict.get(PDFName.of("SMask")) as PDFRef) as PDFStream;
       const w = (sm.dict.lookup(PDFName.of("Width")) as PDFNumber).asNumber();
       const h = (sm.dict.lookup(PDFName.of("Height")) as PDFNumber).asNumber();

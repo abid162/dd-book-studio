@@ -111,6 +111,13 @@ export const PageConfigSchema = z.object({
   orig_desc: z.string(),
   front_note: z.enum(FRONT_NOTES).default("default"),
   cut_off_bottom: z.boolean().default(false),
+  /**
+   * Where the page's working layers come from. "canva": the files above (made once in Canva).
+   * "open": made by the layer-split worker from the original (BiRefNet cut-out, LaMa background);
+   * plate, child and gen_input then point to pipeline-runs/layers/..., and the finished page's
+   * front copy in the PDF gets a fresh BiRefNet cut-out of the characters.
+   */
+  layers: z.enum(["canva", "open"]).default("canva"),
 });
 export type PageConfig = z.infer<typeof PageConfigSchema>;
 

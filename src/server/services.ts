@@ -7,6 +7,7 @@ import { bookConfig } from "./config";
 import { getSettings } from "./settings";
 import { isPng } from "./image";
 import { triggerAdvance } from "./trigger";
+import { ensureFrontMask } from "./layers";
 import { enqueueFallback, jobMeta, latestJob, logEvent, maskPathFor, maybeFinishRun, parseTag, publicPayload, enqueueFinal, enqueue } from "./state-machine";
 import { CHILD_PAGES, COVER_PAGE, DEFAULT_RUN_PAGES, type Character, type Job, type PageRun } from "./types";
 import { MODELS } from "../lib/pricing";
@@ -197,19 +198,37 @@ export async function assemblyManifest(runId: string) {
   const character = run.character_id ? await db().getCharacter(run.character_id) : null;
   const prs = (await db().listPageRuns(runId)).filter((p) => p.final_approved && p.current_final_path);
   const cfg = bookConfig();
-  const maskPaths = prs.map((p) => maskPathFor(p.current_final_path!)).filter((p): p is string => !!p);
+  const masks = await finalMasks(prs);
+  const maskPaths = [...masks.values()].map((m) => m.path);
   const urls = await storage().signedUrls([cfg.source_pdf, ...prs.map((p) => p.current_final_path!), ...maskPaths]);
   const upload = await storage().signedUploadUrl(`pipeline-runs/runs/${runId}/book.pdf`);
   return {
     source_pdf_url: urls[cfg.source_pdf],
     finals: prs.map((p) => {
-      const mp = maskPathFor(p.current_final_path!);
-      return { page: p.page, url: urls[p.current_final_path!], ...(mp && urls[mp] ? { mask_url: urls[mp] } : {}) };
+      const m = masks.get(p.page);
+      return { page: p.page, url: urls[p.current_final_path!], ...(m && urls[m.path] ? { mask_url: urls[m.path] } : {}), ...(m?.layered ? { layered: true } : {}) };
     }),
     upload,
     file_name: `The Well ${titleCase(character?.display_name ?? "Child")} Built - ${run.name}.pdf`,
   };
 }
+/**
+ * The mask image assembly uses for each final. Pages with open-source layers get the BiRefNet
+ * cut-out of their finished characters (made now if missing); the rest use the background lock's.
+ */
+export async function finalMasks(prs: Array<{ page: number; current_final_path: string | null }>) {
+  const out = new Map<number, { path: string; layered: boolean }>();
+  for (const p of prs) {
+    if (!p.current_final_path) continue;
+    let front: string | null = null;
+    try { front = await ensureFrontMask(p.page, p.current_final_path); } catch (e) { console.error(`front mask for page ${p.page}: ${(e as Error).message}`); }
+    if (front) { out.set(p.page, { path: front, layered: true }); continue; }
+    const mp = maskPathFor(p.current_final_path);
+    if (mp) out.set(p.page, { path: mp, layered: false });
+  }
+  return out;
+}
+
 const titleCase = (s: string) => s.toLowerCase().replace(/(^|\s|-)\S/g, (m) => m.toUpperCase());
 
 // ---------------------------------------------------------------- human page actions
