@@ -52,6 +52,8 @@ export interface Db {
   listJobsByRun(runId: string): Promise<Job[]>;
   listJobsForPage(runId: string, page: number): Promise<Job[]>;
   countJobsWithPrefix(prefix: string): Promise<number>;
+  /** Jobs that finished (done or error) at or after this time. */
+  listJobsFinishedSince(iso: string): Promise<Job[]>;
   /** Most recent sent_at over all jobs (for JOB_SPACING_SECONDS). */
   lastSentAt(): Promise<string | null>;
   /** Mark still-queued jobs of a page as error (used by Reset page). */
@@ -198,6 +200,7 @@ export class JsonDb implements Db {
     return this.read((d) => d.jobs.filter((j) => j.run_id === runId && j.page === page).sort(byCreated));
   }
   async countJobsWithPrefix(prefix: string) { return this.read((d) => d.jobs.filter((j) => j.job_name.startsWith(prefix)).length); }
+  async listJobsFinishedSince(iso: string) { return this.read((d) => d.jobs.filter((j) => !!j.finished_at && j.finished_at >= iso)); }
   async lastSentAt() {
     return this.read((d) => d.jobs.reduce<string | null>((m, j) => (j.sent_at && (!m || j.sent_at > m) ? j.sent_at : m), null));
   }
@@ -295,6 +298,7 @@ export class SupabaseDb implements Db {
     return res.count ?? 0;
   }
 
+  async listJobsFinishedSince(iso: string) { return must(await this.sb.from("jobs").select("*").gte("finished_at", iso).order("finished_at", { ascending: false })) as Job[]; }
   async lastSentAt() {
     const rows = must(await this.sb.from("jobs").select("sent_at").not("sent_at", "is", null).order("sent_at", { ascending: false }).limit(1)) as Array<{ sent_at: string }>;
     return rows[0]?.sent_at ?? null;

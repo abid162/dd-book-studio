@@ -5,7 +5,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { env } from "../env";
+import { env, mockCreditOut } from "../env";
 import { db, tick } from "../db";
 import { mockCopy, mockFsPath, mockWrite } from "../storage";
 import { decodeImage, encodePng, fillRect, labelImage, resize, type RGBA } from "../image";
@@ -44,6 +44,15 @@ export async function mockN8nTick(): Promise<number> {
     if (env().MOCK_N8N_REFUSE_NOTES && job.kind === "code" && !m.plain_template) {
       const error = 'coder failed: 400 {"error":{"message":"There was an issue with your request. Please check your inputs and try again","type":"invalid_request_error","param":null,"code":null}}';
       await db().updateJob(job.id, { status: "error", result: { outputs: [], error }, finished_at });
+      n++;
+      continue;
+    }
+    const noCredit = job.kind === "code"
+      ? mockCreditOut("coder") && 'coder failed: status=429 {"message":"You exceeded your current quota, please check your plan and billing details.","code":"insufficient_quota"}'
+      : job.kind !== "store" && (mockCreditOut("images") ? 'QC returned no text: {"message":"Payment required - perhaps check your payment details?","name":"NodeApiError"}'
+        : mockCreditOut("forbidden") && 'OpenRouter returned no image: {"message":"Forbidden - perhaps check your credentials?","name":"NodeApiError"}');
+    if (noCredit) {
+      await db().updateJob(job.id, { status: "error", result: { outputs: [], error: noCredit }, finished_at });
       n++;
       continue;
     }

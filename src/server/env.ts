@@ -42,10 +42,14 @@ export function env() {
     MOCK_N8N_ERROR_RATE: num(e.MOCK_N8N_ERROR_RATE, 0.1),
     /** Mock only: answer OpenAI's generic 400 to every dd-code job that still carries Claude's notes. */
     MOCK_N8N_REFUSE_NOTES: e.MOCK_N8N_REFUSE_NOTES === "true",
+    /** Mock only: which credit has run out ("claude", "images", "coder", "forbidden"; comma-separated). */
+    MOCK_CREDIT_OUT: e.MOCK_CREDIT_OUT ?? "",
     MOCK_CLAUDE_ACCEPT_RATE: num(e.MOCK_CLAUDE_ACCEPT_RATE, 0.8),
     MOCK_ROOT: e.MOCK_ROOT || process.cwd(),
   };
 }
+
+export const mockCreditOut = (what: "claude" | "images" | "coder" | "forbidden") => env().MOCK_CREDIT_OUT.split(",").includes(what);
 
 /** Which Claude backend is configured: OpenRouter wins if both keys are set; none = mock. */
 export function claudeProvider(): "openrouter" | "anthropic" | "mock" {

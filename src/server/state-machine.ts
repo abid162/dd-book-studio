@@ -4,7 +4,8 @@
  *
  * No step waits for a person: when a stage runs out of tries, the page restarts with a fresh
  * prompt that remembers what failed (limits.page_cycles), and after that carries on with its
- * latest result. Only repeated n8n job errors stop a page (needs_human).
+ * latest result. Only repeated n8n job errors stop a page (needs_human). When the AI credit runs out,
+ * pages keep their step and wait for the top-up (credit.ts).
  *
  * Waiting steps (wait for a job): generate, review_comp, qc, final, fallback.
  * Action steps (do work immediately): pending, composite.
@@ -22,6 +23,7 @@ import { decodeImage, encodePng } from "./image";
 import { describeLock, lockBackground, type LockStats } from "./lock";
 import { boxesInGenInput, boxMask, mergeBoxes, pageTextBoxes, textAreaClause } from "./textBoxes";
 import { ensureFrontMask, ensurePageLayers } from "./layers";
+import { CreditError, holdJobForCredit } from "./credit";
 import { COVER_PAGE, type Character, type Job, type JobKind, type PageRun, type Run } from "./types";
 
 export const WAITING_STEPS = ["generate", "review_comp", "qc", "final", "fallback"] as const;
@@ -148,6 +150,10 @@ async function needsHuman(ctx: Ctx, pr: PageRun, reason: string) {
 async function handleJobError(ctx: Ctx, pr: PageRun, job: Job) {
   const m = meta(job);
   const err = job.result?.error ?? "unknown error";
+  if (await holdJobForCredit(job)) {
+    await log(ctx.run.id, ctx.page, `Job ${job.job_name} stopped because the credit ran out (${err}). It is back in the queue and goes out again once there is credit; no try was used.`);
+    return false;
+  }
   // OpenAI refused the coder request (bare 400): Claude's notes or fix list tripped its filter. Re-composite
   // from the plain template (no notes, no fix list), which OpenAI accepts. Checked before the retry limit so a
   // refusal never ends in needs_human; bounded by REFUSAL_LIMIT per page, and never repeats a plain job.
@@ -178,7 +184,18 @@ async function handleJobError(ctx: Ctx, pr: PageRun, job: Job) {
   return false;
 }
 
+const advancing = new Set<string>();
+/** Is this process working on the page right now? */
+export const isAdvancing = (runId: string, page: number) => advancing.has(`${runId}:${page}`);
+
 export async function advance(runId: string, page: number): Promise<void> {
+  const key = `${runId}:${page}`;
+  const outer = !advancing.has(key);
+  advancing.add(key);
+  try { await advancePage(runId, page); } finally { if (outer) advancing.delete(key); }
+}
+
+async function advancePage(runId: string, page: number): Promise<void> {
   const run = await db().getRun(runId);
   if (!run || run.status !== "running") return;
   if (!run.character_id) throw new Error("run has no character");
@@ -186,6 +203,7 @@ export async function advance(runId: string, page: number): Promise<void> {
   if (!character) throw new Error("character not found");
   const ctx: Ctx = { run, character, settings: await getSettings(), page };
 
+  let from: PageRun["step"] | null = null;
   try {
     for (let i = 0; i < 6; i++) {
       const pr = await db().getPageRun(runId, page);
@@ -193,11 +211,18 @@ export async function advance(runId: string, page: number): Promise<void> {
       // claim the row (optimistic lock); if someone else changed it meanwhile, stop.
       const claimed = await db().updatePageRun(pr.id, {}, pr.updated_at);
       if (!claimed) return;
+      from = claimed.step;
       const more = await step(ctx, claimed);
       if (!more) break;
     }
   } catch (err) {
     const pr = await db().getPageRun(runId, page);
+    if (err instanceof CreditError) {
+      // nothing was queued yet: go back to the step the page came from, so it runs again after the top-up
+      if (pr && from && (pr.step === "review_gen" || pr.step === "review_final")) await db().updatePageRun(pr.id, { step: from });
+      await log(runId, page, `${err.message}. The page stays at ${from} and carries on by itself.`);
+      return;
+    }
     await log(runId, page, `Error in step ${pr?.step}: ${(err as Error).message}`);
     if (pr && !["done", "needs_human"].includes(pr.step)) await db().updatePageRun(pr.id, { step: "needs_human" });
   } finally {

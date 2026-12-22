@@ -10,6 +10,7 @@ import RunDetail from "./pages/RunDetail";
 import Compare from "./pages/Compare";
 import Settings from "./pages/Settings";
 import { Logo } from "./components/ui";
+import { CreditBanner } from "./components/credit";
 import { BookOpen, Camera, Columns2, LogOut, SlidersHorizontal, Users } from "lucide-react";
 
 export interface AuthInfo { authed: boolean; mock?: boolean; claude_mock?: boolean }
@@ -76,6 +77,7 @@ export default function App() {
       <main className="min-w-0 px-5 py-8 md:px-10 md:py-10">
         <div className="mb-4 flex gap-1.5 md:hidden">{modeFlags}</div>
         <div className="mx-auto max-w-[1480px]">
+        <CreditBanner />
         <Routes>
           <Route path="/" element={<Navigate to="/runs" replace />} />
           <Route path="/runs" element={<Runs />} />
