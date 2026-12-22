@@ -5,7 +5,8 @@
 ```
 website ──POST /webhook/dd-order (open, CORS)──▶ n8n ──save──▶ Supabase shop_orders
                                                  └──POST {STUDIO_URL}/api/orders (secret)──▶ studio
-website ──GET /webhook/dd-order-status?ref=&token=──▶ n8n ──▶ studio (avatar, cover links)
+website ──POST /webhook/dd-order {action:"status"} (or GET dd-order-status)──▶ n8n ──▶ studio (avatar, cover)
+website ──POST /webhook/dd-order {action:"details"}──▶ n8n ──save──▶ shop_orders.details
 every 10 min: rows in status received/retry ──▶ studio again
 ```
 
@@ -27,7 +28,7 @@ Spec for the shop team: [docs/ORDER_WEBHOOK.md](../docs/ORDER_WEBHOOK.md).
 
 1. **Supabase**: run [`shop-orders.sql`](shop-orders.sql) in the SQL editor of project
    `gssqvpaechyhqojmvzob`. It creates table `shop_orders` and the private bucket `shop-orders`, and
-   adds the v3 columns (`status_token`, `client_ip`). Safe to run again.
+   adds the v3/v4 columns (`status_token`, `client_ip`, `details`, `shop_order_id`, `details_at`). Safe to run again.
 2. **n8n > Workflows > Import from file**: pick `dd-shop-orders.workflow.json`.
 3. Credentials (already in the file as **DD StoryBook** for Supabase and **DD studio order secret**
    for the studio; pick them again if n8n shows a red warning):
@@ -55,4 +56,5 @@ Local n8n 2.50 with the studio in mock mode and a stand-in for Supabase: CORS pr
 origin (204 + Allow-Origin), open order with a photo link (201 + status link), base64 photo, repeat
 (200 duplicate, no token), wrong token (404), polling until `avatar_url` then `cover_url` appeared,
 4th new order from one IP (429) while another IP still gets 201, studio down (202 queued with a status
-link, status says queued), invalid fields (400).
+link, status says queued), invalid fields (400). v4: status and details on the same POST URL (wrong
+token 404, non-object details 400, details and shop_order_id saved on the row).

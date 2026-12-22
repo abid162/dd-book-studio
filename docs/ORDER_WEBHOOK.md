@@ -1,14 +1,18 @@
 # Order webhook (for the shop website)
 
-When a customer submits the order form, the website sends the order to the DD order webhook. It
-answers at once with a private **status link**. The website polls that link and shows the customer,
-in this order:
+Everything goes to **one URL**, always `POST` with JSON:
 
-1. **the avatar**: their child drawn in the book's style (a few minutes after the order),
-2. **the book cover** with their child on it (a few minutes later),
-3. then the rest of the book is made in the studio.
+`https://cleartwo.app.n8n.cloud/webhook/dd-order`
 
-No secret or special header is needed, so the form can post straight from the browser.
+| Step | Send | You get back |
+|---|---|---|
+| 1. The customer submits the photo | name, kind, photo, consent | a private `status_token` (and `status_url`) |
+| 2. Wait and show the results | `{"action": "status", "order_ref", "status_token"}` every 10 s | first `avatar_url`, then `cover_url` |
+| 3. The customer completes the order | `{"action": "details", "order_ref", "status_token", "shop_order_id", "details"}` | `details_saved: true` |
+
+So the customer sees their child drawn in the book's style first, then the cover with their child on
+it, and the order details are attached to the same order afterwards. The rest of the book is made in
+the studio. No secret or special header is needed, so the form can post straight from the browser.
 
 ## 1. Submit the order
 
@@ -26,7 +30,7 @@ No secret or special header is needed, so the form can post straight from the br
 
 | Field | Type | Rules |
 |---|---|---|
-| `order_ref` | string | **Required.** The shop's order id, unique per book. 1 to 80 characters: letters, digits, `_ . - #`. |
+| `order_ref` | string | **Required.** Your id for this book, made by the website before the real shop order exists (for example a UUID or `DD-<timestamp>-<random>`). Unique per book. 1 to 80 characters: letters, digits, `_ . - #`. |
 | `child_name` | string | **Required.** The name printed in the book. 1 to 24 characters: letters (any language), spaces, `'` and `-`. |
 | `kind` | string | **Required.** `"boy"`, `"girl"` or `"girl_hijab"`. The customer picks it; it is never guessed from the photo. |
 | `photo_urls` | string[] | Public **https** links to the photo files, downloaded once on arrival. A link valid for 1 hour is enough. |
@@ -67,13 +71,19 @@ Answer to a new order (201 or 202):
 }
 ```
 
-`status_url` is private: only the browser that placed the order gets it. Keep it with the order (for
-example in your order record or the customer's session). Without the token, the status answers 404.
+`status_token` is private: only the browser that submitted the photo gets it. Keep it with the
+`order_ref` (for example in the customer's session) for steps 2 and 3. Without it, the order answers 404.
 
-## 2. Poll the status link
+## 2. Ask for the status
 
-`GET <status_url>` every **10 seconds** while the customer is on the page. Every answer has the shape
-above (without `status_token` / `status_url`). Watch `stage`:
+`POST` to the same URL every **10 seconds** while the customer is on the page:
+
+```json
+{ "action": "status", "order_ref": "WEB-10045", "status_token": "c0353b..." }
+```
+
+(`GET <status_url>` gives exactly the same answer, if a plain link is easier.) Every answer has the
+shape above, without `status_token` / `status_url`. Watch `stage`:
 
 | `stage` | Show the customer | New fields |
 |---|---|---|
@@ -86,11 +96,41 @@ above (without `status_token` / `status_url`). Watch `stage`:
 The image links are ready-to-use `https` image URLs (PNG) that stay valid for **7 days**. Use them
 directly in an `<img>` tag, or copy the files to your own storage if you need them for longer.
 
-Timing: the avatar usually takes 3 to 10 minutes and the cover a few minutes more. While the studio
-team still checks each avatar by hand, it can take longer, so a "we'll email you" fallback after about
-15 minutes is a good idea.
+Timing: for now the studio team checks each avatar by hand before it is shown, so the avatar takes
+**about 10 to 25 minutes** (around 15 on average), and the cover a few minutes more. Design for the
+customer leaving the page: keep `order_ref` and `status_token`, let them come back to it, or email
+them the avatar and cover when they're ready. This gets much faster once the hand check is switched off.
 
-## 3. Asking for a new photo
+## 3. Send the order details
+
+When the customer completes the order (after seeing the avatar and cover, or whenever they check out),
+send the details to the same URL:
+
+```json
+{
+  "action": "details",
+  "order_ref": "WEB-10045",
+  "status_token": "c0353b...",
+  "shop_order_id": "SHOP-55821",
+  "details": {
+    "customer": { "name": "Aisha Khan", "email": "aisha@example.com", "phone": "+44 ..." },
+    "shipping": { "address": "...", "city": "Leeds", "postcode": "LS1 1AA", "country": "GB" },
+    "product": "Hardcover", "total": "24.99 GBP", "paid": true
+  }
+}
+```
+
+| Field | Rules |
+|---|---|
+| `order_ref`, `status_token` | **Required.** From step 1. |
+| `shop_order_id` | Optional. The shop's own order number, once it exists (1 to 100 characters). |
+| `details` | **Required.** Any JSON object with the customer and order data (up to 20 KB). Use whatever fields your checkout has. |
+
+Answer: `200 {"order_ref": "WEB-10045", "details_saved": true, "shop_order_id": "SHOP-55821", "saved_at": "..."}`.
+Sending details again replaces the earlier ones. Details never start or change the book; a wrong
+`order_ref` or `status_token` answers 404.
+
+## 4. Asking for a new photo
 
 The AI checks the photo after the order arrives (no face visible, more than one child, too blurry, a
 watermark...). If it fails, `stage` becomes `failed` with `needs_new_photo: true` and a `message`
@@ -101,20 +141,28 @@ the new photo. You get a new `status_url` and the old one stops working.
 ## Example (browser)
 
 ```js
-const res = await fetch("https://cleartwo.app.n8n.cloud/webhook/dd-order", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ order_ref, child_name, kind, photo_urls: [photoUrl], consent: true }),
-});
-const order = await res.json();
-if (!res.ok) return showError(order.error);   // 201 and 202 are both ok
+const URL = "https://cleartwo.app.n8n.cloud/webhook/dd-order";
+const post = async (body) => {
+  const r = await fetch(URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return { ok: r.ok, data: await r.json() };
+};
 
+// 1. photo
+const order_ref = "DD-" + crypto.randomUUID();
+const created = await post({ order_ref, child_name, kind, photo_urls: [photoUrl], consent: true });
+if (!created.ok) return showError(created.data.error);          // 201 and 202 are both ok
+const { status_token } = created.data;                           // keep with order_ref
+
+// 2. avatar, then cover
 const timer = setInterval(async () => {
-  const s = await (await fetch(order.status_url)).json();
+  const { data: s } = await post({ action: "status", order_ref, status_token });
   if (s.avatar_url) showAvatar(s.avatar_url);
   if (s.cover_url) { showCover(s.cover_url); clearInterval(timer); }
   if (s.stage === "failed") { clearInterval(timer); showError(s.message, s.needs_new_photo); }
 }, 10000);
+
+// 3. at checkout
+await post({ action: "details", order_ref, status_token, shop_order_id, details: { customer, shipping, total } });
 ```
 
 Use a `TEST-` prefix on `order_ref` for test orders. Each one still makes a real character and cover
@@ -123,6 +171,7 @@ and uses credits.
 ## Operator notes (not for the shop team)
 
 - Setup of the n8n workflow, Supabase table and limits: [n8n/README.md](../n8n/README.md).
+- Customer details land in Supabase `shop_orders` (`details`, `shop_order_id`, `details_at`).
 - Path: website → n8n `dd-order` (open, with CORS) → studio `POST /api/orders` (header
   `X-DD-Order-Secret` = the studio's `ORDER_API_SECRET`; this secret stays between n8n and the
   studio). The studio address is one field in the workflow's **Config** node.
