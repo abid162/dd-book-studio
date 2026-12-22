@@ -85,6 +85,7 @@ export default function Settings() {
           <label className="inline-flex items-center gap-2"><input type="checkbox" checked={s.build.studio_review} onChange={(e) => setS({ ...s, build: { ...s.build, studio_review: e.target.checked } })} />I approve each character before the book starts</label>
         </div>
       </Section>
+      <LayerSplit />
       <Section title="Prices" desc="USD per million tokens. Used to work out the cost shown on runs and pages.">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[560px] text-[13px]">
@@ -103,6 +104,57 @@ export default function Settings() {
         </div>
       </Section>
     </div>
+  );
+}
+
+interface LayerPage {
+  page: number; ready: boolean; splitting: boolean; error: string | null;
+  meta: { made_at: string; seconds: number; width: number; height: number } | null;
+  urls: { characters: string; plate: string; gen_input: string } | null;
+}
+
+/** Pages whose layers come from BiRefNet + LaMa instead of Canva (layers: "open" in pages.json). */
+function LayerSplit() {
+  const qc = useQueryClient();
+  const q = useQuery({
+    queryKey: ["layers"],
+    queryFn: () => api<{ worker: { url: string; ok: boolean; detail: string }; pages: LayerPage[] }>("layers"),
+    refetchInterval: (query) => (query.state.data?.pages.some((p) => p.splitting) ? 3000 : false),
+  });
+  const split = useMutation({ mutationFn: (page: number) => api("layers", { json: { page } }), onSuccess: () => qc.invalidateQueries({ queryKey: ["layers"] }) });
+  const d = q.data;
+  return (
+    <Section title="Open-source layers" desc="Pages listed here get their layers from BiRefNet (characters) and LaMa (background) on this server, not from Canva. They are made once, the first time a run reaches the page. The PDF keeps the book's own text between the art and the characters.">
+      <ErrorBox error={q.error ?? split.error} />
+      {d && <>
+        <p className="text-[13px] text-ink-300">Layer-split worker: <span className={d.worker.ok ? "text-c2-400" : "text-red-400"}>{d.worker.detail}</span></p>
+        {!d.pages.length && <p className="mt-3 text-[13px] text-ink-300">No pages use it yet.</p>}
+        <div className="mt-4 grid gap-4">
+          {d.pages.map((p) => (
+            <div key={p.page} className="rounded-lg border border-ink-700 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="text-[14px]">
+                  <span className="font-semibold">Page {p.page}</span>{" "}
+                  <span className="text-ink-300">{p.splitting ? "splitting now (about a minute)" : p.ready && p.meta ? `ready, made ${new Date(p.meta.made_at).toLocaleString()} in ${p.meta.seconds} s` : "not made yet"}</span>
+                </div>
+                <button className="btn" disabled={p.splitting || split.isPending} onClick={() => split.mutate(p.page)}>{p.ready ? "Split again" : "Split now"}</button>
+              </div>
+              {p.error && <p className="mt-2 text-[13px] text-red-400">{p.error}</p>}
+              {p.urls && (
+                <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                  {([["characters", "Characters (BiRefNet)"], ["plate", "Background (LaMa)"], ["gen_input", "Image model input"]] as const).map(([k, label]) => (
+                    <a key={k} href={p.urls![k]} target="_blank" rel="noreferrer" className="block">
+                      <img src={p.urls![k]} alt={`Page ${p.page}: ${label}`} className="w-full rounded border border-ink-700 bg-[repeating-conic-gradient(#2a2a33_0_25%,#1c1c22_0_50%)] bg-[length:16px_16px]" />
+                      <span className="mt-1 block text-[12px] text-ink-300">{label}</span>
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </>}
+    </Section>
   );
 }
 

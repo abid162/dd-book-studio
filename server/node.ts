@@ -22,6 +22,7 @@ import builds from "../netlify/functions/builds";
 import characters from "../netlify/functions/characters";
 import mockFile from "../netlify/functions/mock-file";
 import mockTick from "../netlify/functions/mock-tick";
+import layers from "../netlify/functions/layers";
 import orders from "../netlify/functions/orders";
 import pageAction from "../netlify/functions/page-action";
 import runs from "../netlify/functions/runs";
@@ -45,6 +46,7 @@ const HANDLERS: Record<string, Handler> = {
   "auth-login": authLogin,
   builds,
   characters,
+  layers,
   orders,
   "page-action": pageAction,
   runs,

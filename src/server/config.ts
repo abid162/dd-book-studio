@@ -23,6 +23,7 @@ export function mockPageConfig(page: number): PageConfig {
     orig_desc: `MOCK: the boy stands in the middle of page ${page}.`,
     front_note: notes[page] ?? "default",
     cut_off_bottom: page === 11 || page === 16,
+    layers: "canva",
   };
 }
 
@@ -41,7 +42,18 @@ export function bookConfig(): BookConfig {
 export function pageConfig(page: number): PageConfig {
   const pc = bookConfig().pages.find((p) => p.page === page);
   if (!pc) throw new Error(`Page ${page} is not in config/pages.json`);
-  return pc;
+  return pc.layers === "open" ? { ...pc, ...openLayerPaths(page) } : pc;
+}
+
+/** Storage paths of a page's layers made by the layer-split worker (layers: "open"). */
+export function openLayerPaths(page: number) {
+  const dir = `pipeline-runs/layers/${bookConfig().book}/page-${pad(page)}`;
+  return { plate: `${dir}/plate.png`, child: `${dir}/characters.png`, gen_input: `${dir}/gen_input.png`, meta: `${dir}/split.json`, dir };
+}
+
+/** Pages whose layers come from the layer-split worker. */
+export function openLayerPages(): number[] {
+  return bookConfig().pages.filter((p) => p.layers === "open").map((p) => p.page);
 }
 
 export { pad };

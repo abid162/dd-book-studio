@@ -24,3 +24,7 @@ else
   ln -sfn "$PREV" "$APP_DIR/app"; systemctl restart "$APP"
   die "new release did not start; went back to $(basename "$PREV")"
 fi
+# The layer-split worker (if it is installed) gets the code from the same package.
+if [ -L /opt/dd-layersplit/app ] && [ -f "$PKG/layersplit/layersplit.mjs" ]; then
+  bash "$HERE/layersplit-install.sh" || echo "WARNING: layer-split worker update failed; the dashboard itself is updated"
+fi

@@ -40,7 +40,7 @@ async function toMasks(url: string, w: number, h: number) {
 
 export interface Manifest {
   source_pdf_url: string;
-  finals: Array<{ page: number; url: string; mask_url?: string }>;
+  finals: Array<{ page: number; url: string; mask_url?: string; layered?: boolean }>;
   upload: { url: string; method: "PUT"; headers: Record<string, string>; path: string };
   file_name: string;
 }
@@ -52,6 +52,7 @@ export async function assembleInBrowser(m: Manifest, onProgress?: (msg: string) 
     src,
     m.finals.map((f) => ({
       page: f.page,
+      layered: f.layered,
       makeJpeg: async (w, h) => {
         onProgress?.(`Page ${f.page}: resizing to ${w}x${h}`);
         return toJpeg(await loadImage(f.url), w, h);
