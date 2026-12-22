@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, fmtUsd } from "../lib/api";
 import { Badge, EmptyState, ErrorBox, Modal, PageHeader, Progress, Skeleton } from "../components/ui";
+import { useRunBadge } from "../components/credit";
 import { BookOpen, ChevronRight, Eye, Plus } from "lucide-react";
 
 interface RunRow { id: string; name: string; status: string; character: string | null; claude_model: string; pages: number[]; approved: number; done: number; needs_human: number; total: number; cost_usd: number; created_at: string }
@@ -10,6 +11,7 @@ interface RunRow { id: string; name: string; status: string; character: string |
 export default function Runs() {
   const q = useQuery({ queryKey: ["runs"], queryFn: () => api<{ runs: RunRow[] }>("runs"), refetchInterval: 10_000 });
   const [open, setOpen] = useState(false);
+  const badge = useRunBadge();
   const runs = q.data?.runs ?? [];
   const review = runs.reduce((n, r) => n + r.needs_human, 0);
   const active = runs.filter((r) => r.status === "running").length;
@@ -47,7 +49,7 @@ export default function Runs() {
                     <Link className="font-semibold text-ink-50 after:absolute after:inset-0 group-hover:text-c2-400" to={`/runs/${r.id}`}>{r.name}</Link>
                     <div className="text-[12px] text-ink-400">{r.character ?? "No character"}</div>
                   </td>
-                  <td><Badge value={r.status} /></td>
+                  <td><Badge value={badge(r.status)} /></td>
                   <td>
                     <div className="flex items-center gap-3">
                       <Progress value={r.approved} total={r.total} />

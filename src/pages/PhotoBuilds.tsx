@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { age, api, fmtUsd } from "../lib/api";
 import { Badge, Collapsible, EmptyState, ErrorBox, Modal, PageHeader, Skeleton } from "../components/ui";
+import { useRunBadge } from "../components/credit";
 import { ArrowLeft, Camera, Flag, ImageIcon, Plus, RotateCcw, Upload } from "lucide-react";
 
 type Kind = "boy" | "girl" | "girl_hijab";
@@ -34,6 +35,7 @@ interface Build extends Entry {
 export default function PhotoBuilds() {
   const q = useQuery({ queryKey: ["builds"], queryFn: () => api<{ builds: Entry[] }>("builds"), refetchInterval: 5_000 });
   const [open, setOpen] = useState(false);
+  const badge = useRunBadge();
   const list = q.data?.builds ?? [];
   const add = <button className="btn-primary" onClick={() => setOpen(true)}><Plus className="size-4" aria-hidden="true" />From a photo</button>;
   return (
@@ -55,7 +57,7 @@ export default function PhotoBuilds() {
                 <p className="mt-0.5 text-[12px] text-ink-400">{b.order_ref ? `Order ${b.order_ref} · ` : ""}{age(b.created_at)} ago</p>
               </div>
               <span className="hidden text-[13px] text-ink-300 sm:inline">{STEP_LABEL[b.step] ?? b.step}</span>
-              <Badge value={b.status === "awaiting_review" ? "needs_human" : b.status} />
+              <Badge value={b.status === "awaiting_review" ? "needs_human" : badge(b.status)} />
             </Link>
           ))}
         </div>
@@ -142,6 +144,7 @@ export function PhotoBuildDetail() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["build", id], queryFn: () => api<{ build: Build; urls: Record<string, string> }>(`builds?id=${id}`), refetchInterval: 5_000 });
+  const badge = useRunBadge();
   const [zoom, setZoom] = useState<string | null>(null);
   const [noteText, setNoteText] = useState("");
   const act = useMutation({
@@ -176,7 +179,7 @@ export function PhotoBuildDetail() {
         back={<Link to="/photo" className="inline-flex items-center gap-1 text-[13px] text-ink-300 hover:text-ink-50"><ArrowLeft className="size-4" aria-hidden="true" />Characters from photos</Link>}
         title={<>{b.name.toUpperCase()} <span className="font-normal text-ink-400">· {KIND_LABEL[b.kind]}</span></>}
         meta={<span>{STEP_LABEL[b.step] ?? b.step}{b.order_ref ? ` · Order ${b.order_ref}` : ""} · round {b.round} · {fmtUsd(b.cost_usd)} Claude</span>}
-        actions={<Badge value={b.status === "awaiting_review" ? "needs_human" : b.status} />}
+        actions={<Badge value={b.status === "awaiting_review" ? "needs_human" : badge(b.status)} />}
       />
       {b.error && <div className="mb-4 rounded-lg border border-bad/40 bg-bad/10 p-4 text-[14px] text-bad">{b.error}</div>}
       {b.flags.length > 0 && (

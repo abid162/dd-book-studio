@@ -14,13 +14,14 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { claudeProvider, env, openRouterModel } from "./env";
+import { claudeProvider, env, mockCreditOut, openRouterModel } from "./env";
 import { db } from "./db";
 import { storage } from "./storage";
 import { decodeImage, encodeJpeg, fitLongEdge } from "./image";
 import { costUsd } from "../lib/pricing";
 import { getSettings } from "./settings";
 import { SYSTEM_PROMPT } from "./prompts";
+import { blocksClaude, creditHold, CreditError, isClaudeCreditError, openHold } from "./credit";
 
 // ---------------------------------------------------------------- tools
 const BoxZ = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), w: z.number().min(0).max(1), h: z.number().min(0).max(1) });
@@ -205,12 +206,40 @@ async function buildContent(call: ClaudeCall<ToolName>): Promise<Anthropic.Conte
 
 // ---------------------------------------------------------------- real
 let client: Anthropic | null = null;
+const MAX_TOKENS = 16_000;
+/** A little more than a real call reserves, so the probe does not pass on a balance that real calls would fail on. */
+const PROBE_MAX_TOKENS = 20_000;
+
+function anthropic(): Anthropic {
+  client ??= claudeProvider() === "openrouter"
+    ? new Anthropic({ apiKey: null, authToken: env().OPENROUTER_API_KEY, baseURL: env().OPENROUTER_BASE_URL, maxRetries: 3 })
+    : new Anthropic({ apiKey: env().ANTHROPIC_API_KEY });
+  return client;
+}
+
+/**
+ * Is there credit for a real call? Providers check the balance against max_tokens before running, so this asks
+ * for a one-word answer with a full-size max_tokens. It is refused for free, or costs a fraction of a cent.
+ */
+export async function probeClaude(): Promise<{ ok: boolean; error?: string }> {
+  if (claudeProvider() === "mock") return { ok: !mockCreditOut("claude") };
+  const model = (await getSettings()).claude_model;
+  try {
+    await anthropic().messages.create({
+      model: claudeProvider() === "openrouter" ? openRouterModel(model) : model,
+      max_tokens: PROBE_MAX_TOKENS, messages: [{ role: "user", content: "Reply with the single word OK." }],
+    }, { maxRetries: 0, timeout: 60_000 });
+    return { ok: true };
+  } catch (err) {
+    const status = (err as { status?: number }).status;
+    // a request the provider judged on its content got past the credit check
+    const pastCredit = !isClaudeCreditError(err) && [400, 404, 413, 422].includes(status ?? 0);
+    return { ok: pastCredit, error: (err as Error).message };
+  }
+}
 
 async function callReal<T extends ToolName>(call: ClaudeCall<T>): Promise<ClaudeResult<T>> {
   const viaOpenRouter = claudeProvider() === "openrouter";
-  client ??= viaOpenRouter
-    ? new Anthropic({ apiKey: null, authToken: env().OPENROUTER_API_KEY, baseURL: env().OPENROUTER_BASE_URL, maxRetries: 3 })
-    : new Anthropic({ apiKey: env().ANTHROPIC_API_KEY });
   const settings = await getSettings();
   const tool = {
     name: call.tool, description: TOOL_DEFS[call.tool].description, input_schema: TOOL_DEFS[call.tool].input_schema as Anthropic.Tool.InputSchema,
@@ -222,9 +251,9 @@ async function callReal<T extends ToolName>(call: ClaudeCall<T>): Promise<Claude
   let usageSum = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await client.beta.messages.create({
+    const res = await anthropic().beta.messages.create({
       model: viaOpenRouter ? openRouterModel(call.model) : call.model,
-      max_tokens: 16000,
+      max_tokens: MAX_TOKENS,
       ...(viaOpenRouter ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }),
       output_config: { effort: settings.effort },
       system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
@@ -281,7 +310,22 @@ async function logClaude(call: ClaudeCall<ToolName>, message: string, u: { input
 import { mockClaude } from "./mocks/claude-mock";
 
 export async function callClaude<T extends ToolName>(call: ClaudeCall<T>): Promise<ClaudeResult<T>> {
+  // the account is known to be empty: don't build and send a large request just to be refused
+  const hold = await creditHold();
+  if (hold && blocksClaude(hold)) throw new CreditError(hold.reason);
+  try {
+    return await callProvider(call);
+  } catch (err) {
+    if (!isClaudeCreditError(err)) throw err;
+    const reason = (err as Error).message;
+    await openHold("claude", reason);
+    throw new CreditError(reason);
+  }
+}
+
+async function callProvider<T extends ToolName>(call: ClaudeCall<T>): Promise<ClaudeResult<T>> {
   if (claudeProvider() === "mock") {
+    if (mockCreditOut("claude")) throw Object.assign(new Error("402 (mock) This request requires more credits, or fewer max_tokens."), { status: 402 });
     const { output, usage } = mockClaude(call);
     const parsed = TOOL_OUTPUTS[call.tool].parse(output) as ToolOutput<T>;
     const settings = await getSettings();

@@ -6,10 +6,11 @@ import { db } from "./db";
 import { env } from "./env";
 import { JOB_TIMEOUT_MS, sendToN8n } from "./n8n";
 import { getSettings } from "./settings";
-import { ACTION_STEPS, WAITING_STEPS, publicPayload } from "./state-machine";
+import { ACTION_STEPS, WAITING_STEPS, isAdvancing, publicPayload } from "./state-machine";
 import { triggerAdvance } from "./trigger";
 import { mockN8nTick } from "./mocks/n8n-mock";
 import { advanceBuilds, purgeOldPhotos } from "./character-build";
+import { blocksClaude, checkCredit, claudeReleasedAt, creditHold, maySend } from "./credit";
 import type { Job } from "./types";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -47,6 +48,9 @@ export async function dispatch(opts: { allowSleep?: boolean; budgetMs?: number }
     await db().insertJob({ run_id: null, page: null, kind: "store", job_name: `${base}${v}`, payload: { ...rest, job_name: `${base}${v}`, _meta: { retry_of: j.job_name } } });
   }
 
+  // 1c. out of credit? see whether it is back; until then only dd-store jobs and one trial job go out
+  try { await checkCredit(); } catch (err) { console.error("credit check:", (err as Error).message); }
+
   // 2. send queued jobs, respecting MAX_PARALLEL_JOBS and JOB_SPACING_SECONDS
   const runCache = new Map<string, string>();
   const runStatus = async (id: string | null) => {
@@ -58,8 +62,9 @@ export async function dispatch(opts: { allowSleep?: boolean; budgetMs?: number }
     const active = (await db().listJobsByStatus(["sent", "running"])).length;
     if (active >= settings.max_parallel_jobs) break;
     let next: Job | undefined;
+    const hold = await creditHold();
     for (const j of await db().listJobsByStatus(["queued"])) {
-      if ((await runStatus(j.run_id)) === "running") { next = j; break; }
+      if (maySend(j, hold) && (await runStatus(j.run_id)) === "running") { next = j; break; }
     }
     if (!next) break;
     const last = await db().lastSentAt();
@@ -78,14 +83,19 @@ export async function dispatch(opts: { allowSleep?: boolean; budgetMs?: number }
     report.sent.push(next.job_name);
   }
 
-  // 3. advance pages whose newest job finished (plus recovery of action / stale review steps)
-  for (const run of (await db().listRuns()).filter((r) => r.status === "running")) {
+  // 3. advance pages whose newest job finished (plus recovery of action / stale review steps).
+  //    Every step needs Claude, so nothing advances while Claude has no credit.
+  const releasedAt = await claudeReleasedAt();
+  const runs = blocksClaude(await creditHold()) ? [] : await db().listRuns();
+  for (const run of runs.filter((r) => r.status === "running")) {
     const jobs = await db().listJobsByRun(run.id);
     const newest = new Map<number, Job>();
     for (const j of jobs) if (j.page !== null) newest.set(j.page, j);
     for (const pr of await db().listPageRuns(run.id)) {
       const j = newest.get(pr.page);
       const age = Date.now() - Date.parse(pr.updated_at);
+      // held for credit: carry on now rather than after the recovery time
+      const recover = age > RECOVER_MS || (Date.parse(pr.updated_at) <= releasedAt && !isAdvancing(run.id, pr.page));
       let finished = j?.finished_at ?? null;
       if (j && (j.status === "done" || j.status === "error") && !finished) {
         // n8n did not set finished_at: stamp it the first time we see the result
@@ -95,8 +105,8 @@ export async function dispatch(opts: { allowSleep?: boolean; budgetMs?: number }
       // a page is "unprocessed" if its newest job finished after the page row last changed
       const waiting =
         (WAITING_STEPS as readonly string[]).includes(pr.step) && !!j && (j.status === "done" || j.status === "error") &&
-        (Date.parse(finished!) >= Date.parse(pr.updated_at) || age > RECOVER_MS);
-      const action = (ACTION_STEPS as readonly string[]).includes(pr.step) && age > RECOVER_MS;
+        (Date.parse(finished!) >= Date.parse(pr.updated_at) || recover);
+      const action = (ACTION_STEPS as readonly string[]).includes(pr.step) && recover;
       const staleReview = (pr.step === "review_gen" || pr.step === "review_final") && age > 10 * 60_000;
       if (waiting || action || staleReview) {
         report.advanced.push(`${run.id.slice(0, 6)}:p${pr.page}`);

@@ -31,9 +31,9 @@ const TONE: Record<Tone, { dot: string; text: string; bg: string }> = {
 };
 const STEP_TONE: Record<string, Tone> = {
   pending: "neutral", queued: "neutral", draft: "neutral", paused: "muted",
-  done: "ok", approved: "ok", needs_human: "warn", error: "bad", failed: "bad",
+  done: "ok", approved: "ok", needs_human: "warn", waiting_credit: "warn", error: "bad", failed: "bad",
 };
-const LABELS: Record<string, string> = { needs_human: "Needs review", mark_done: "Mark done" };
+const LABELS: Record<string, string> = { needs_human: "Needs review", waiting_credit: "Waiting for credit", mark_done: "Mark done" };
 
 export function toneFor(value: string): Tone { return STEP_TONE[value] ?? "run"; }
 

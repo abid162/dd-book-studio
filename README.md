@@ -92,6 +92,13 @@ values of the secret variables.
   in the generated layer goes straight back to generation. After the last round the page finishes
   with its latest result. Only repeated n8n job errors (`limits.job_retries`) put a page in
   `needs_human`. "Force accept" in the page menu is a manual override.
+- **Out of credit** (`src/server/credit.ts`): a payment error from Claude or n8n never stops a page. It opens
+  one hold for the whole studio: pages and photo builds keep their step, failed jobs go back to `queued`
+  under the same name, and only `dd-store` copies are sent. Credit is tested after 1 minute, then at growing
+  gaps up to 10 minutes (a one-word Claude request, and one held job as a trial for n8n), and everything
+  carries on by itself. The dashboard shows a banner with **Check now**. n8n reports any 403 as "Forbidden",
+  which can also be a content block, so that only counts when two pages or builds hit it in a row.
+  Test: `npm run mock:credit`.
 - **Jobs** go into the `jobs` table as `queued`. The **dispatcher** (scheduled, every minute) sends
   at most 3 per invocation, never more than `MAX_PARALLEL_JOBS` in flight and at least
   `JOB_SPACING_SECONDS` apart, times out stuck jobs (15 min `dd-code`, 5 min others), and kicks

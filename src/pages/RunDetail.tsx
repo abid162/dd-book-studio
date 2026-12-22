@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, age, fmtUsd, type PageView, type RunDetail as RD } from "../lib/api";
 import type { Manifest } from "../lib/assemble";
 import { Badge, Collapsible, ErrorBox, Modal, PageHeader, Progress, Skeleton, Thumb } from "../components/ui";
+import { useRunBadge } from "../components/credit";
 import { ArrowLeft, Download, FileDown, Loader2, MoreHorizontal, Pause, Play, RotateCcw } from "lucide-react";
 
 export default function RunDetail({ mock }: { mock: boolean }) {
@@ -14,6 +15,7 @@ export default function RunDetail({ mock }: { mock: boolean }) {
   const [assembling, setAssembling] = useState(false);
   const q = useQuery({ queryKey: ["run", id], queryFn: () => api<RD>(`runs?id=${id}`), refetchInterval: 5_000 });
   const running = q.data?.run.status === "running";
+  const badge = useRunBadge();
 
   // netlify dev does not fire scheduled functions: in MOCK_MODE, tick the dispatcher from the UI.
   useEffect(() => {
@@ -44,7 +46,7 @@ export default function RunDetail({ mock }: { mock: boolean }) {
     <div>
       <PageHeader
         back={<Link to="/runs" className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-300 hover:text-c2-400"><ArrowLeft className="size-4" aria-hidden="true" />All runs</Link>}
-        title={<span className="flex flex-wrap items-center gap-3">{run.name} <Badge value={run.status} /></span>}
+        title={<span className="flex flex-wrap items-center gap-3">{run.name} <Badge value={badge(run.status)} /></span>}
         meta={
           <span className="flex flex-wrap items-center gap-x-5 gap-y-2">
             <span>{character?.display_name ?? "No character"}</span>

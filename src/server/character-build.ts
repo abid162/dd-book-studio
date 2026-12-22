@@ -32,6 +32,7 @@ import { describeHeadSwap, ellipseMask, headSwapLock, hex, measureColor, parseHe
 import { bookConfig, pageConfig } from "./config";
 import { fill, generatePrompt } from "./prompts";
 import { PROMPTS } from "./generated/prompts";
+import { blocksClaude, creditHold, CreditError, holdJobForCredit } from "./credit";
 import type { Character, Job } from "./types";
 
 export const BUILD_STEPS = ["tpl_full", "enhance", "review_enhance", "analyze", "template", "portrait", "review_portrait", "body", "review_body", "probe", "review_probe", "confirm", "store", "review_store", "done", "failed"] as const;
@@ -202,6 +203,10 @@ export function photoUploadPath(k: number) {
 
 // ---------------------------------------------------------------- advance
 const busy = new Map<string, Promise<void>>();
+const WAITING_NOTE = "Out of credit. The build waits here and carries on by itself after the top-up.";
+const HELD_JOB = "stopped because the credit ran out. It is back in the queue; no try was used.";
+/** Steps that only copy files, so they go on without credit. */
+const NO_AI_STEPS: BuildStep[] = ["confirm", "store", "review_store"];
 
 /** Advance one build as far as it can go without waiting. Serialised per build within this process. */
 export async function advanceBuild(id: string): Promise<void> {
@@ -219,6 +224,13 @@ export async function advanceBuild(id: string): Promise<void> {
         if (!more || b.status !== "running" || (b.step === before && !more)) break;
       }
     } catch (err) {
+      if (err instanceof CreditError) {
+        // the step runs again after the top-up; an older error on the page would only mislead
+        b.error = null;
+        if (b.log.at(-1)?.message !== WAITING_NOTE) note(b, WAITING_NOTE);
+        await save(b);
+        return;
+      }
       note(b, `Error in step ${b.step}: ${(err as Error).message}`);
       b.error = (err as Error).message;
       await save(b);
@@ -230,7 +242,8 @@ export async function advanceBuild(id: string): Promise<void> {
 
 /** Called by the dispatcher every minute. */
 export async function advanceBuilds(): Promise<string[]> {
-  const active = await listEntries({ status: "running" });
+  const blocked = blocksClaude(await creditHold());
+  const active = (await listEntries({ status: "running" })).filter((e) => !blocked || NO_AI_STEPS.includes(e.step));
   // self-hosted: Claude calls run in the background so page dispatching never waits on them
   const wait = env().MOCK_MODE || env().ADVANCE_INLINE;
   for (const e of active) {
@@ -291,6 +304,7 @@ async function reviewEnhance(b: Build): Promise<boolean> {
     if (c.path || c.error) continue;
     const j = await db().getJobByName(c.job);
     if (!j || !["done", "error"].includes(j.status)) return false;
+    if (await holdJobForCredit(j)) { note(b, `${c.job} ${HELD_JOB}`); return false; }
     const out = j.status === "done" ? imageOut(j) : null;
     if (out) c.path = out; else c.error = j.result?.error ?? "no image in the result";
   }
@@ -402,6 +416,7 @@ async function settle(b: Build, list: Candidate[], s: Settings, retag: (c: Candi
       const out = imageOut(j);
       if (out) { c.path = out; continue; }
     }
+    if (await holdJobForCredit(j)) { note(b, `${c.job} ${HELD_JOB}`); waiting = true; continue; }
     const err = j.result?.error ?? "no image in the result";
     const retries = c.retries ?? 0;
     if (retries < s.limits.job_retries && !isRefusal(err)) {

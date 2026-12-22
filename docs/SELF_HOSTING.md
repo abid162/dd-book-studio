@@ -85,3 +85,5 @@ After a day or two, retire the old dashboard: `systemctl disable --now storybook
 - n8n never calls the app (it writes to Supabase), so no new inbound ports are needed.
 - The site is plain http on an IP. Logins are throttled (10 tries / 15 min per IP), but HTTPS on a domain
   is still recommended. Set `PUBLIC_URL=https://...` then, and the session cookie becomes `Secure`.
+- When the AI credit runs out, all books wait and carry on after the top-up; nothing needs a restart. The state is in
+  `pipeline-runs/credit.json`. `journalctl -u dd-book-studio | grep credit:` shows when it paused and went on.
