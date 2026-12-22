@@ -179,7 +179,8 @@ function unpredict(data: Uint8Array, w: number, h: number, pred: number): Uint8A
 
 /**
  * @param makeJpeg called with the target pixel size; returns JPEG bytes (quality 0.93) of the final.
- * @param makeMasks optional: the child masks of a locked final, used to rebuild soft masks.
+ * @param makeMasks optional: the child masks of a locked final, used to rebuild the soft mask of a front
+ *   copy (an image with a soft mask, drawn over a same-size base without one). Other masks stay as they are.
  */
 export async function assemblePdf(
   source: Uint8Array,
@@ -187,9 +188,7 @@ export async function assemblePdf(
     page: number;
     /**
      * Open-source layers: the page is art, then the live text, then a front copy of the art whose
-     * soft mask becomes the characters' cut-out. Only that front copy (an image with a soft mask,
-     * drawn over a same-size base without one) gets the new mask; an image's own outline mask is
-     * never touched.
+     * soft mask becomes the characters' cut-out. Needs a page with such a front copy.
      */
     layered?: boolean;
     makeJpeg: (width: number, height: number) => Promise<Uint8Array>;
@@ -211,8 +210,9 @@ export async function assemblePdf(
     for (const info of layers) {
       const hasSMask = hasMask(info);
       replaceImageStream(doc, info, jpeg);
-      if (!hasSMask || !f.makeMasks) continue;
-      if (f.layered && !hasBase) continue;
+      // A soft mask is only a "characters in front of the text" mask on a copy drawn over a base. On a
+      // single masked image (pages 8, 10, 12) it is the outline of the art: rebuilding it cuts holes.
+      if (!hasSMask || !hasBase || !f.makeMasks) continue;
       const sm = doc.context.lookup((doc.context.lookup(info.ref) as PDFStream).dict.get(PDFName.of("SMask")) as PDFRef) as PDFStream;
       const w = (sm.dict.lookup(PDFName.of("Width")) as PDFNumber).asNumber();
       const h = (sm.dict.lookup(PDFName.of("Height")) as PDFNumber).asNumber();

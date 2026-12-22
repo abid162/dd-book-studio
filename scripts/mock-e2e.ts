@@ -265,7 +265,7 @@ check("retries carry the page's earlier failures and must-keep list", memCarried
     why === null && at(140, 200) === 0 && at(340, 200) > 200 && at(480, 200) === 255 && at(20, 20) === 0,
     `why=${why} old=${at(140, 200)} new=${at(340, 200)} other=${at(480, 200)}`);
 
-  // the real book stores these soft masks as Flate with a PNG predictor (page 5) and as JPEG (7, 8, 10, 12)
+  // the real book stores these soft masks as Flate with a PNG predictor (page 5) and as JPEG (page 7)
   {
     const { deflateSync } = await import("node:zlib");
     const jpegLib = (await import("jpeg-js")).default;
@@ -302,7 +302,38 @@ check("retries carry the page's earlier failures and must-keep list", memCarried
       if (!ok) allOk = false;
       outcome.push(`${name}:${why2 ?? "ok"}`);
     }
-    check("front mask is rebuilt from Flate+predictor and JPEG soft masks too (pages 5, 7, 8, 10, 12)", allOk, outcome.join(" "));
+    check("front mask is rebuilt from Flate+predictor and JPEG soft masks too (pages 5 and 7)", allOk, outcome.join(" "));
+  }
+
+  // pages 8, 10 and 12 have ONE image, whose soft mask is the outline of the art: it must stay untouched
+  {
+    const { assemblePdf } = await import("../src/lib/pdfAssemble");
+    const jpegLib = (await import("jpeg-js")).default;
+    const jpg = new Uint8Array(jpegLib.encode({ width: W, height: H, data: original.data }, 93).data);
+    const maskOf = async (bytes: Uint8Array) => {
+      const d = await PDFDocument.load(bytes);
+      const l = findPageArtLayers(d, 1).find((i) => (d.context.lookup(i.ref) as any).dict.get(PDFName.of("SMask")))!;
+      return decodePDFRawStream(d.context.lookup((d.context.lookup(l.ref) as any).dict.get(PDFName.of("SMask"))) as any).decode();
+    };
+    const outcome: string[] = [];
+    let allOk = true;
+    for (const withBase of [false, true]) {
+      const d = await PDFDocument.create();
+      const p = d.addPage([W, H]);
+      if (withBase) p.drawImage(await d.embedPng(encodePng(original)), { x: 0, y: 0, width: W, height: H });
+      p.drawImage(await d.embedPng(encodePng(overlay)), { x: 0, y: 0, width: W, height: H });
+      const src = await d.save();
+      const before = await maskOf(src);
+      for (const layered of [false, true]) {
+        const r = await assemblePdf(src, [{ page: 1, layered, makeJpeg: async () => jpg, makeMasks: async () => ({ front, old }) }]);
+        const after = await maskOf(r.bytes);
+        const same = after.length === before.length && after.every((v, i) => v === before[i]);
+        const ok = r.replaced.length === 1 && same === !withBase && r.masks_rebuilt.length === (withBase ? 1 : 0);
+        if (!ok) allOk = false;
+        outcome.push(`${withBase ? "base+copy" : "single"}${layered ? "/layered" : ""}:${same ? "kept" : "rebuilt"}`);
+      }
+    }
+    check("a single masked image keeps its own mask (pages 8, 10, 12); only a front copy over a base is rebuilt", allOk, outcome.join(" "));
   }
 }
 
